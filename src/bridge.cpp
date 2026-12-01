@@ -59,8 +59,11 @@ void print_outputs(const V4718Registers& bridge) {
     const uint32_t io_status = bridge.read(kBridgeIoStatusReadRegister);
     const uint32_t status_set = bridge.read(kBridgeIoStatusSetRegister);
     std::printf("status_0x00: %s\n", hex32(status).c_str());
-    std::printf("io_level_0x07: %s (%s)\n", hex32(io_level).c_str(),
+    std::printf("io_level_0x07: %s (register asks for %s)\n", hex32(io_level).c_str(),
                 are_bridge_ios_nim(io_level, status) ? "NIM" : "TTL");
+    std::printf("io_level_dip_switch: %s (status bit 13; on the DAQ PC bridge this is the level "
+                "the outputs really have, 0x07 does not change it)\n",
+                ((status >> 13) & 1u) != 0u ? "TTL" : "NIM");
     std::printf("io_polarity_0x08: %s\n", hex32(polarity).c_str());
     std::printf("out_mux_0x09: %s\n", hex32(mux_0_to_2).c_str());
     std::printf("out_mux_0x0A: %s\n", hex32(mux_3).c_str());
@@ -85,7 +88,7 @@ void command_bridge(const ConnectionConfig& connection, int output, std::optiona
         const uint32_t io_level = bridge.read(kBridgeIoLevelRegister);
         const uint32_t new_io_level = with_bridge_io_level(io_level, *is_nim);
         bridge.write(kBridgeIoLevelRegister, new_io_level);
-        std::printf("I/O level: %s -> %s (register 0x07: %s -> %s)\n",
+        std::printf("I/O level register: %s -> %s (register 0x07: %s -> %s)\n",
                     are_bridge_ios_nim(io_level, bridge.read(kBridgeStatusRegister)) ? "NIM"
                                                                                    : "TTL",
                     *is_nim ? "NIM" : "TTL", hex32(io_level).c_str(),
