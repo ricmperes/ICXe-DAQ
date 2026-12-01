@@ -256,6 +256,7 @@ json acquisition_status_json(const AcquisitionStatus& status) {
             {"is_clock_external", status.is_clock_external},
             {"is_pll_lock_kept", status.is_pll_lock_kept},
             {"is_board_ready", status.is_board_ready},
+            {"is_s_in_high", status.is_s_in_high},
             {"are_channels_shut_down", status.are_channels_shut_down},
             {"overheated_channels", overheated_channels_text(status.overheated_mezzanines)}};
 }
@@ -447,6 +448,8 @@ public:
                      health.status.is_clock_external ? "external" : "internal");
         std::fprintf(out, "pll_lock_kept: %s\n", health.status.is_pll_lock_kept ? "yes" : "no");
         std::fprintf(out, "board_ready: %s\n", health.status.is_board_ready ? "yes" : "no");
+        std::fprintf(out, "s_in_level: %s (0x8104 bit 15, as the board reads S-IN)\n",
+                     health.status.is_s_in_high ? "high" : "low");
         std::fprintf(out, "channels_shut_down: %s\n",
                      health.status.are_channels_shut_down ? "yes" : "no");
         std::fprintf(out, "board_failure_0x8178: %s\n", hex32(health.failure.raw).c_str());
@@ -1271,22 +1274,27 @@ private:
         }
         check(CAEN_DGTZ_WriteRegister(handle_, 0x8100, control | 0x4u), "arm 0x8100 bit 2");
         acq_on_ = true;
-        if (read_status().is_running) {
+        const std::string output_name = "V4718 OUT" + std::to_string(bridge_output);
+        const AcquisitionStatus before_start = read_status();
+        if (before_start.is_s_in_high || before_start.is_running) {
             throw std::runtime_error(
-                "the board runs before the start level went high: S-IN is already high "
-                "(another signal on S-IN?), check the cable from V4718 OUT" +
-                std::to_string(bridge_output));
+                "the board reads S-IN high (0x8104=" + hex32(before_start.raw) + ") while " +
+                output_name + " is set low: the output level is inverted (check the I/O "
+                "polarity with the bridge command) or another signal drives S-IN");
         }
         acq_start_ns_ = unix_now_ns();
         start_output_->set(true);
         const timespec wait_start = mono_now();
-        while (!read_status().is_running) {
+        AcquisitionStatus after_start = read_status();
+        while (!after_start.is_running) {
             if (elapsed_s(mono_now(), wait_start) > kSInStartTimeoutS) {
                 throw std::runtime_error(
                     "the board did not start within " + std::to_string(kSInStartTimeoutS) +
-                    " s after V4718 OUT" + std::to_string(bridge_output) +
-                    " went high: check the cable to S-IN and that it is NIM");
+                    " s after " + output_name + " went high; it reads S-IN " +
+                    (after_start.is_s_in_high ? "high" : "low") + " (0x8104=" +
+                    hex32(after_start.raw) + "): check the cable to S-IN and that it is NIM");
             }
+            after_start = read_status();
         }
         s_in_start_seen_after_ns_ = unix_now_ns() - acq_start_ns_;
         is_running_bit_reliable_ = true;

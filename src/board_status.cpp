@@ -23,6 +23,7 @@ AcquisitionStatus decode_acquisition_status(uint32_t raw) {
     status.is_clock_external = bit_is_set(raw, 5);
     status.is_pll_lock_kept = bit_is_set(raw, 7);
     status.is_board_ready = bit_is_set(raw, 8);
+    status.is_s_in_high = bit_is_set(raw, 15);
     status.are_channels_shut_down = bit_is_set(raw, 19);
     status.overheated_mezzanines = (raw >> 20) & 0xfu;
     return status;

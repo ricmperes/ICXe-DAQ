@@ -1514,6 +1514,9 @@ void test_board_status() {
     const AcquisitionStatus master = decode_acquisition_status(0x180u);
     CHECK(!master.is_clock_external && master.is_pll_lock_kept && master.is_board_ready);
     CHECK(!master.is_running && !master.are_channels_shut_down);
+    CHECK(!master.is_s_in_high);
+    const AcquisitionStatus s_in_high = decode_acquisition_status(0x8184u);
+    CHECK(s_in_high.is_s_in_high && s_in_high.is_running && s_in_high.is_board_ready);
     CHECK(status_problems(master, {ClockSource::Internal, true, false}).empty());
     const std::vector<std::string> master_as_slave =
         status_problems(master, {ClockSource::External, false, false});

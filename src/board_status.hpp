@@ -16,6 +16,7 @@ struct AcquisitionStatus {
     bool is_clock_external = false;    // bit 5
     bool is_pll_lock_kept = false;     // bit 7: no PLL unlock since the previous read
     bool is_board_ready = false;       // bit 8
+    bool is_s_in_high = false;         // bit 15: logic level the board reads on S-IN
     bool are_channels_shut_down = false;  // bit 19
     // Bits 23:20, one per 4-channel mezzanine (bit 0 = channels 0-3) over 85 °C.
     uint32_t overheated_mezzanines = 0;
