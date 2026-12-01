@@ -859,6 +859,7 @@ public:
              cfg_.duration_s_from_command_line ? "command line --duration" : "config duration_s"},
             {"max_events", max_events > 0 ? json(max_events) : json(nullptr)}};
         meta["events_read_after_stop"] = nullptr;
+        meta["start_error"] = nullptr;
         meta["run_id"] = run.run_id;
         meta["run_number"] = run.run_number;
         StraxRunInfo strax_info = strax_run_info(run, started.unix_ns);
@@ -879,16 +880,25 @@ public:
         std::fprintf(stdout, "events=0 file=0\n");
         std::fflush(stdout);
 
-        ensure_readout();
-        check(CAEN_DGTZ_ClearData(handle_), "ClearData");
-        const timespec start = mono_now();
+        timespec start{};
+        try {
+            ensure_readout();
+            check(CAEN_DGTZ_ClearData(handle_), "ClearData");
+            if (cfg_.start_bridge_output) {
+                start_by_s_in(*cfg_.start_bridge_output);
+            } else {
+                start_sw("run");
+            }
+            start = mono_now();
+        } catch (const std::exception& err) {
+            meta["start_error"] = err.what();
+            record_run_end(unix_now_ns(), "start_failed");
+            write_metadata(run_dir / "metadata.json", meta);
+            release_start_signal();
+            throw;
+        }
         double next_status_check_s = kStatusCheckPeriodS;
         int last_file = 0;
-        if (cfg_.start_bridge_output) {
-            start_by_s_in(*cfg_.start_bridge_output);
-        } else {
-            start_sw("run");
-        }
         meta["start_signal"] = {
             {"mode", cfg_.start_bridge_output ? "s_in" : "software"},
             {"bridge_output",

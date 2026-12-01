@@ -134,7 +134,7 @@ The nominal DAC for a target percent, used as the starting map, is `round((100 -
 ## Files
 
 ```text
-data/<run_id>/
+daq_benchmark_tests/<run_id>/
   config.json
   metadata.json
   wf_00000.bin
@@ -158,8 +158,8 @@ Events are concatenated with no extra file header. Each event is little-endian:
 That is a 28-byte header, then samples. Runs written before this format use `ICX1`, the same header without the 8-byte tick field (20 bytes). Only enabled channels are stored, in ascending channel number. 14-bit codes sit in 16-bit words. Disabled channels are omitted. A 1020-sample, 16-channel event is about 32 KB plus the header.
 
 ```bash
-python3 tools/read_waveforms.py data/v1730sb_<UTC>/wf_00000.bin \
-    --metadata data/v1730sb_<UTC>/metadata.json
+python3 tools/read_waveforms.py daq_benchmark_tests/<run_id>/wf_00000.bin \
+    --metadata daq_benchmark_tests/<run_id>/metadata.json
 ```
 
 `load_waveforms(path)` memmaps the file and returns an array shaped `(n_events, n_channels, n_samples)` plus the per-event header columns. The channel axis is the enabled channels in ascending order. `metadata.json` has `channel_mask` and `enabled_channels` for that mapping.

@@ -150,7 +150,8 @@ The clock is the PC wall clock, so its accuracy is that of the host time sync (N
 
 | Field | Example | Role |
 | --- | --- | --- |
-| `stop_reason` | `"max_events"` | Why the run ended: `duration`, `max_events`, `sigint`, `sigterm`, `board_status` (a status check found a problem, see `board_health.problems`; the program then exits with an error), or `error` (an exception; files are closed as far as possible). |
+| `stop_reason` | `"max_events"` | Why the run ended: `duration`, `max_events`, `sigint`, `sigterm`, `board_status` (a status check found a problem, see `board_health.problems`; the program then exits with an error), `start_failed` (the acquisition could not be started, e.g. the board did not start after the S-IN level went high; no waveforms are written, see `start_error`), or `error` (an exception; files are closed as far as possible). |
+| `start_error` | `null` | The error message when `stop_reason` is `start_failed`, else `null`. |
 | `start_signal.mode` | `"s_in"` | How the acquisition was started: `software` or `s_in` (config key `start_signal`). |
 | `start_signal.bridge_output` | `3` | V4718 output that drove S-IN; `null` for a software start. |
 | `start_signal.running_seen_after_ns` | `41000` | Time from setting the S-IN level high to the first read of 0x8104 with "running" set: an upper bound for the start delay (PC and optical link included). `null` for a software start. `acquisition_start_unix_time_ns` is the PC time just before the level went high. |
