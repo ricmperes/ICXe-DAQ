@@ -18,37 +18,11 @@ void check_vme(CVErrorCodes result, const std::string& what) {
     }
 }
 
-// Handle on the V4718's own registers (not the VME bus) over the A5818 optical link.
-class V4718Registers {
-public:
-    explicit V4718Registers(const ConnectionConfig& connection) {
-        const uint32_t link = static_cast<uint32_t>(connection.link_num);
-        check_vme(CAENVME_Init2(cvPCIE_A5818_V4718_LOCAL, &link,
-                                static_cast<short>(connection.conet_node), &handle_),
-                  "open V4718 registers (A5818 link " + std::to_string(connection.link_num) +
-                      ", CONET node " + std::to_string(connection.conet_node) + ")");
-    }
-
-    ~V4718Registers() { CAENVME_End(handle_); }
-
-    V4718Registers(const V4718Registers&) = delete;
-    V4718Registers& operator=(const V4718Registers&) = delete;
-
-    uint32_t read(uint32_t address) const {
-        unsigned int value = 0;
-        check_vme(CAENVME_ReadRegister(handle_, static_cast<CVRegisters>(address), &value),
-                  "read V4718 register " + hex32(address));
-        return value;
-    }
-
-    void write(uint32_t address, uint32_t value) const {
-        check_vme(CAENVME_WriteRegister(handle_, static_cast<CVRegisters>(address), value),
-                  "write V4718 register " + hex32(address));
-    }
-
-private:
-    int32_t handle_ = -1;
-};
+void set_output_level(const V4718Registers& bridge, int output, bool is_high) {
+    const uint32_t status_set = bridge.read(kBridgeIoStatusSetRegister);
+    bridge.write(kBridgeIoStatusSetRegister,
+                 with_bridge_output_level(status_set, output, is_high));
+}
 
 void print_outputs(const V4718Registers& bridge) {
     const uint32_t status = bridge.read(kBridgeStatusRegister);
@@ -81,6 +55,58 @@ void print_outputs(const V4718Registers& bridge) {
 
 }  // namespace
 
+V4718Registers::V4718Registers(const ConnectionConfig& connection) {
+    const uint32_t link = static_cast<uint32_t>(connection.link_num);
+    check_vme(CAENVME_Init2(cvPCIE_A5818_V4718_LOCAL, &link,
+                            static_cast<short>(connection.conet_node), &handle_),
+              "open V4718 registers (A5818 link " + std::to_string(connection.link_num) +
+                  ", CONET node " + std::to_string(connection.conet_node) + ")");
+}
+
+V4718Registers::~V4718Registers() {
+    CAENVME_End(handle_);
+}
+
+uint32_t V4718Registers::read(uint32_t address) const {
+    unsigned int value = 0;
+    check_vme(CAENVME_ReadRegister(handle_, static_cast<CVRegisters>(address), &value),
+              "read V4718 register " + hex32(address));
+    return value;
+}
+
+void V4718Registers::write(uint32_t address, uint32_t value) const {
+    check_vme(CAENVME_WriteRegister(handle_, static_cast<CVRegisters>(address), value),
+              "write V4718 register " + hex32(address));
+}
+
+BridgeStartOutput::BridgeStartOutput(const ConnectionConfig& connection, int output)
+    : bridge_(connection), output_(output) {
+    const uint32_t status = bridge_.read(kBridgeStatusRegister);
+    if (((status >> 13) & 1u) != 0u) {
+        throw std::runtime_error(
+            "the V4718 front-panel I/Os are TTL (I/O dip switch, status bit 13); the digitizer "
+            "S-IN inputs are NIM. Set the bridge dip switch to NIM (README, bridge command)");
+    }
+    const uint32_t mux_register = bridge_mux_register(output_);
+    const uint32_t mux = bridge_.read(mux_register);
+    set_output_level(bridge_, output_, false);
+    bridge_.write(mux_register,
+                  with_bridge_output_function(mux, output_, kBridgeFunctionRegisterSetStatus));
+    set_output_level(bridge_, output_, false);
+}
+
+BridgeStartOutput::~BridgeStartOutput() {
+    try {
+        set_output_level(bridge_, output_, false);
+    } catch (const std::exception& err) {
+        std::fprintf(stderr, "setting V4718 OUT%d low failed: %s\n", output_, err.what());
+    }
+}
+
+void BridgeStartOutput::set(bool is_high) const {
+    set_output_level(bridge_, output_, is_high);
+}
+
 void command_bridge(const ConnectionConfig& connection, int output, std::optional<bool> is_nim,
                     std::optional<bool> is_high) {
     const V4718Registers bridge(connection);
@@ -106,9 +132,7 @@ void command_bridge(const ConnectionConfig& connection, int output, std::optiona
                         hex32(mux_register).c_str(), hex32(mux).c_str(), hex32(new_mux).c_str());
             bridge.write(mux_register, new_mux);
         }
-        const uint32_t status_set = bridge.read(kBridgeIoStatusSetRegister);
-        bridge.write(kBridgeIoStatusSetRegister,
-                     with_bridge_output_level(status_set, output, *is_high));
+        set_output_level(bridge, output, *is_high);
         std::printf("OUT%d set %s\n", output, *is_high ? "high" : "low");
     }
     print_outputs(bridge);

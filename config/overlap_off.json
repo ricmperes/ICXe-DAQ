@@ -33,6 +33,7 @@
     "rate_hz": null
   },
   "accept_overlapping_triggers": false,
+  "start_signal": null,
   "trigger_requests": null,
   "analog_monitor": null,
   "register_writes": [],

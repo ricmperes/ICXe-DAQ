@@ -554,6 +554,7 @@ json full_config() {
             {"analog_monitor", nullptr},
             {"register_writes", json::array()},
             {"accept_overlapping_triggers", true},
+            {"start_signal", {{"bridge_output", 3}}},
             {"protected_serials", {30176}},
             {"boards",
              {full_board("B1", "0x32100000", 30165, "internal", 0),
@@ -668,7 +669,8 @@ void test_every_key_required(const fs::path& dir) {
     check_removal("board B3", [](json& c) -> json& { return c["boards"][2]; });
     check_removal("B3 coincidence", [](json& c) -> json& { return c["boards"][2]["coincidence"]; });
     check_removal("B3 channel 5", [](json& c) -> json& { return c["boards"][2]["channels"][5]; });
-    CHECK(checked == 21 + 4 + 4 + 3 + 2 + 2 + 3 + 8 + 3 + 7);
+    check_removal("start_signal", [](json& c) -> json& { return c["start_signal"]; });
+    CHECK(checked == 22 + 4 + 4 + 3 + 2 + 2 + 3 + 8 + 3 + 7 + 1);
 
     CHECK(load_fails_with(path, config, [](json& c) { c["boards"][1]["channels"].erase(15); },
                           "board B2: channels must list all 16 channels"));
@@ -988,6 +990,18 @@ void test_channel_map_and_run_info(const fs::path& dir) {
                           "chunk_duration_s must be > 0"));
     CHECK(load_fails_with(path, base, [](json& c) { c["chunk_max_mb"] = 0.5; },
                           "chunk_max_mb must be >= 1"));
+    CHECK(run.boards[2].start_bridge_output == 3);
+    json software_start = single_board_config();
+    software_start["start_signal"] = nullptr;
+    CHECK(!load_json(path, software_start).boards[0].start_bridge_output);
+    CHECK(load_fails_with(path, base, [](json& c) { c["start_signal"] = nullptr; },
+                          "several boards need start_signal"));
+    CHECK(load_fails_with(path, base, [](json& c) { c["start_signal"]["bridge_output"] = 4; },
+                          "start_signal.bridge_output must be 0..3"));
+    CHECK(load_fails_with(path, base, [](json& c) { c["start_signal"] = 3; },
+                          "start_signal must be null"));
+    CHECK(load_fails_with(path, base, [](json& c) { c["start_signal"]["level"] = "nim"; },
+                          "unknown key \"level\" in start_signal"));
     json empty_lists = base;
     empty_lists["tags"] = json::array();
     empty_lists["comments"] = json::array();

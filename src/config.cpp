@@ -466,6 +466,22 @@ bool valid_run_name(const std::string& s) {
     return true;
 }
 
+std::optional<int> parse_start_signal(const json& signal) {
+    if (signal.is_null()) {
+        return std::nullopt;
+    }
+    if (!signal.is_object()) {
+        throw std::runtime_error(
+            "start_signal must be null (software start) or {\"bridge_output\": 0..3}");
+    }
+    reject_unknown_keys(signal, {"bridge_output"}, "start_signal");
+    const int output = require_int(signal, "bridge_output");
+    if (output < 0 || output > 3) {
+        throw std::runtime_error("start_signal.bridge_output must be 0..3 (V4718 OUT0..OUT3)");
+    }
+    return output;
+}
+
 std::vector<std::string> parse_text_list(const json& j, const char* key) {
     const json& list = require_key(j, key);
     if (!list.is_array()) {
@@ -726,6 +742,7 @@ Config parse_board(const json& j) {
     }
     cfg.register_writes = parse_register_writes(require_key(j, "register_writes"));
     cfg.accept_overlapping_triggers = require_bool(j, "accept_overlapping_triggers");
+    cfg.start_bridge_output = parse_start_signal(require_key(j, "start_signal"));
 
     return cfg;
 }
@@ -749,6 +766,7 @@ const std::set<std::string> kSharedKeys = {"run_mode",
                                            "analog_monitor",
                                            "register_writes",
                                            "accept_overlapping_triggers",
+                                           "start_signal",
                                            "protected_serials",
                                            "boards"};
 const std::set<std::string> kBoardKeys = {"name",
@@ -891,6 +909,11 @@ void check_boards_together(const RunConfig& run) {
         }
     }
     if (run.boards.size() > 1u) {
+        if (!run.boards.front().start_bridge_output) {
+            throw std::runtime_error(
+                "several boards need start_signal {\"bridge_output\": N}: they start together "
+                "through S-IN (docs/config.md)");
+        }
         if (!run.boards.front().connection.use_vme_base_address) {
             throw std::runtime_error(
                 "several boards need use_vme_base_address true (one link, boards told apart by "

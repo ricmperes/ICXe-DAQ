@@ -151,6 +151,9 @@ The clock is the PC wall clock, so its accuracy is that of the host time sync (N
 | Field | Example | Role |
 | --- | --- | --- |
 | `stop_reason` | `"max_events"` | Why the run ended: `duration`, `max_events`, `sigint`, `sigterm`, `board_status` (a status check found a problem, see `board_health.problems`; the program then exits with an error), or `error` (an exception; files are closed as far as possible). |
+| `start_signal.mode` | `"s_in"` | How the acquisition was started: `software` or `s_in` (config key `start_signal`). |
+| `start_signal.bridge_output` | `3` | V4718 output that drove S-IN; `null` for a software start. |
+| `start_signal.running_seen_after_ns` | `41000` | Time from setting the S-IN level high to the first read of 0x8104 with "running" set: an upper bound for the start delay (PC and optical link included). `null` for a software start. `acquisition_start_unix_time_ns` is the PC time just before the level went high. |
 | `stop_conditions.duration_s` | `10.0` | Time limit of the run in seconds, counted from the start of acquisition. `null` when there was none. |
 | `stop_conditions.duration_s_source` | `"command line --duration"` | Where the time limit came from: `"command line --duration"` (it replaced `duration_s` of the config) or `"config duration_s"`. |
 | `stop_conditions.max_events` | `null` | `--max-events N` of the run, `null` when not given. |

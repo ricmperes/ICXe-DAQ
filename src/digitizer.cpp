@@ -1,6 +1,7 @@
 #include "digitizer.hpp"
 
 #include "board_status.hpp"
+#include "bridge.hpp"
 #include "chunks.hpp"
 #include "run_registry.hpp"
 #include "util.hpp"
@@ -28,6 +29,7 @@ namespace {
 
 constexpr double kStatusCheckPeriodS = 1.0;
 constexpr double kDrainTimeoutS = 10.0;
+constexpr double kSInStartTimeoutS = 0.5;
 
 volatile std::sig_atomic_t g_stop_signal = 0;
 
@@ -388,6 +390,7 @@ public:
     }
 
     ~Session() {
+        start_output_.reset();
         if (handle_ >= 0) {
             CAEN_DGTZ_SWStopAcquisition(handle_);
         }
@@ -878,9 +881,19 @@ public:
         const timespec start = mono_now();
         double next_status_check_s = kStatusCheckPeriodS;
         int last_file = 0;
-        start_sw("run");
-        // The trigger time tag counts from this start. acq_start_ns_ is taken
-        // just before SWStartAcquisition, after started.
+        if (cfg_.start_bridge_output) {
+            start_by_s_in(*cfg_.start_bridge_output);
+        } else {
+            start_sw("run");
+        }
+        meta["start_signal"] = {
+            {"mode", cfg_.start_bridge_output ? "s_in" : "software"},
+            {"bridge_output",
+             cfg_.start_bridge_output ? json(*cfg_.start_bridge_output) : json(nullptr)},
+            {"running_seen_after_ns",
+             s_in_start_seen_after_ns_ ? json(*s_in_start_seen_after_ns_) : json(nullptr)}};
+        // The trigger time tag counts from this start. acq_start_ns_ is taken just before
+        // SWStartAcquisition, or just before the S-IN level goes high.
         TimeTagUnwrapper unwrapper(acq_start_ns_);
         ChunkTracker chunks(started.unix_ns, acq_start_ns_, post_actual_);
         SampleCountSummary sample_counts(record_read_);
@@ -981,6 +994,7 @@ public:
                 stop = signal_reason();
             }
         } catch (...) {
+            release_start_signal();
             writer.flush();
             // Events still in the board are lost: the last chunk ends at its last waveform,
             // and the run ends no earlier than the last chunk.
@@ -996,6 +1010,7 @@ public:
         // and written, so the last chunk holds every event up to the stop.
         const bool is_drained = stop != "max_events";
         const int64_t stop_ns = unix_now_ns();
+        release_start_signal();
         if (acq_on_) {
             check(CAEN_DGTZ_SWStopAcquisition(handle_), "SWStopAcquisition");
             acq_on_ = false;
@@ -1239,6 +1254,51 @@ private:
                      elapsed_s(mono_now(), start));
         std::fflush(stderr);
         return status;
+    }
+
+    // Start through S-IN (UM2792, Acquisition Run/Stop): the board is set to S-IN controlled
+    // (0x8100 bits[1:0] = 01) and armed (bit 2); it starts when the V4718 output, cabled to
+    // its S-IN, goes high, and stops when it goes low.
+    void start_by_s_in(int bridge_output) {
+        start_output_ = std::make_unique<BridgeStartOutput>(cfg_.connection, bridge_output);
+        check(CAEN_DGTZ_SetAcquisitionMode(handle_, CAEN_DGTZ_S_IN_CONTROLLED),
+              "SetAcquisitionMode S_IN_CONTROLLED");
+        uint32_t control = 0;
+        check(CAEN_DGTZ_ReadRegister(handle_, 0x8100, &control), "read 0x8100");
+        if ((control & 3u) != static_cast<uint32_t>(CAEN_DGTZ_S_IN_CONTROLLED)) {
+            throw std::runtime_error("acquisition control 0x8100 is not S-IN controlled (" +
+                                     hex32(control) + ")");
+        }
+        check(CAEN_DGTZ_WriteRegister(handle_, 0x8100, control | 0x4u), "arm 0x8100 bit 2");
+        acq_on_ = true;
+        if (read_status().is_running) {
+            throw std::runtime_error(
+                "the board runs before the start level went high: S-IN is already high "
+                "(another signal on S-IN?), check the cable from V4718 OUT" +
+                std::to_string(bridge_output));
+        }
+        acq_start_ns_ = unix_now_ns();
+        start_output_->set(true);
+        const timespec wait_start = mono_now();
+        while (!read_status().is_running) {
+            if (elapsed_s(mono_now(), wait_start) > kSInStartTimeoutS) {
+                throw std::runtime_error(
+                    "the board did not start within " + std::to_string(kSInStartTimeoutS) +
+                    " s after V4718 OUT" + std::to_string(bridge_output) +
+                    " went high: check the cable to S-IN and that it is NIM");
+            }
+        }
+        s_in_start_seen_after_ns_ = unix_now_ns() - acq_start_ns_;
+        is_running_bit_reliable_ = true;
+        std::fprintf(stderr, "run: started by S-IN from V4718 OUT%d, running seen after %lld us\n",
+                     bridge_output, static_cast<long long>(*s_in_start_seen_after_ns_ / 1000));
+        std::fflush(stderr);
+    }
+
+    void release_start_signal() {
+        if (start_output_) {
+            start_output_->set(false);
+        }
     }
 
     void start_sw(const char* what) {
@@ -2061,6 +2121,9 @@ private:
     uint64_t status_checks_during_run_ = 0;
     bool is_running_bit_reliable_ = true;
     std::unique_ptr<ReadoutBuffer> readout_;
+    // Set while the run is started through S-IN; its destructor pulls the level low.
+    std::unique_ptr<BridgeStartOutput> start_output_;
+    std::optional<int64_t> s_in_start_seen_after_ns_;
 };
 
 }  // namespace

@@ -122,6 +122,8 @@ struct Config {
     std::vector<RegisterWrite> register_writes;
     // 0x8000 bit[1]: accept a trigger while the previous record window is open.
     bool accept_overlapping_triggers = false;
+    // V4718 output (0..3) whose level starts all boards through S-IN; empty = software start.
+    std::optional<int> start_bridge_output;
 };
 
 // A whole config file: one Config per board, in file order.
