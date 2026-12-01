@@ -70,6 +70,13 @@ std::string bridge_output_function_name(uint32_t function) {
     }
 }
 
+uint32_t with_bridge_io_level(uint32_t io_level_value, bool is_nim) {
+    const uint32_t software_selection = 1u << 6;
+    const uint32_t ttl_level = 1u << 7;
+    const uint32_t value = io_level_value | software_selection;
+    return is_nim ? (value & ~ttl_level) : (value | ttl_level);
+}
+
 bool are_bridge_ios_nim(uint32_t io_level_value, uint32_t status_value) {
     const bool is_software_selection = ((io_level_value >> 6) & 1u) != 0u;
     if (is_software_selection) {

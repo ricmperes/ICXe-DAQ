@@ -33,6 +33,10 @@ uint32_t with_bridge_output_level(uint32_t status_set_value, int output, bool is
 // Name of an output function code, e.g. "data strobe (DSn)" or "register set status".
 std::string bridge_output_function_name(uint32_t function);
 
+// I/O LEVEL value with software selection (bit 6 = 1) and the level in bit 7 (0 = NIM,
+// 1 = TTL); all other bits as in io_level_value. Applies to all front-panel I/Os.
+uint32_t with_bridge_io_level(uint32_t io_level_value, bool is_nim);
+
 // Whether the front-panel I/Os are NIM: from the I/O LEVEL register when its level selection
 // is software (bit 6 = 1, bit 7 = level), else from the dip switch in the STATUS register
 // (bit 13).

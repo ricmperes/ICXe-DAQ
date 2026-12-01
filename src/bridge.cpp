@@ -78,8 +78,19 @@ void print_outputs(const V4718Registers& bridge) {
 
 }  // namespace
 
-void command_bridge(const ConnectionConfig& connection, int output, std::optional<bool> is_high) {
+void command_bridge(const ConnectionConfig& connection, int output, std::optional<bool> is_nim,
+                    std::optional<bool> is_high) {
     const V4718Registers bridge(connection);
+    if (is_nim) {
+        const uint32_t io_level = bridge.read(kBridgeIoLevelRegister);
+        const uint32_t new_io_level = with_bridge_io_level(io_level, *is_nim);
+        bridge.write(kBridgeIoLevelRegister, new_io_level);
+        std::printf("I/O level: %s -> %s (register 0x07: %s -> %s)\n",
+                    are_bridge_ios_nim(io_level, bridge.read(kBridgeStatusRegister)) ? "NIM"
+                                                                                   : "TTL",
+                    *is_nim ? "NIM" : "TTL", hex32(io_level).c_str(),
+                    hex32(new_io_level).c_str());
+    }
     if (is_high) {
         const uint32_t mux_register = bridge_mux_register(output);
         const uint32_t mux = bridge.read(mux_register);

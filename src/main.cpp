@@ -19,12 +19,13 @@ void usage(std::ostream& out) {
            "  icxe-daq run   --config <file> [--board NAME] [--max-events N] [--duration S]\n"
            "  icxe-daq scope --config <file> [--board NAME] --channel N [--duration S]\n"
            "  icxe-daq reg   --config <file> [--board NAME] --address 0xADDR [--value 0xVALUE]\n"
-           "  icxe-daq bridge --config <file> --output N [--level high|low]\n"
+           "  icxe-daq bridge --config <file> --output N [--io-level nim|ttl] [--level high|low]\n"
            "  icxe-daq --self-test [--config <file>]\n"
            "--board picks one entry of the config's boards list; it can be left out when the\n"
            "config lists only one board. --duration S replaces duration_s of the config\n"
            "(seconds, > 0) for this run. bridge shows the V4718 front-panel outputs; with\n"
-           "--level it sets OUT N to follow software and switches it high or low.\n";
+           "--io-level it switches all bridge I/Os to NIM or TTL; with --level it sets OUT N to\n"
+           "follow software and switches it high or low.\n";
 }
 
 bool is_flag(const std::string& s, const char* name) {
@@ -60,6 +61,7 @@ int main(int argc, char** argv) {
         const bool bridge = cmd == "bridge";
         int bridge_output = -1;
         std::optional<bool> bridge_level;
+        std::optional<bool> bridge_is_nim;
         std::optional<uint32_t> reg_address;
         std::optional<uint32_t> reg_value;
         if (!self_test && !info && !run && !scope && !reg && !bridge) {
@@ -136,6 +138,18 @@ int main(int argc, char** argv) {
                 } else {
                     reg_value = v;
                 }
+            } else if (is_flag(arg, "--io-level")) {
+                if (!bridge) {
+                    throw std::runtime_error("--io-level is only valid for bridge");
+                }
+                if (i + 1 >= argc) {
+                    throw std::runtime_error("--io-level needs nim or ttl");
+                }
+                const std::string text = argv[++i];
+                if (text != "nim" && text != "ttl") {
+                    throw std::runtime_error("--io-level must be nim or ttl");
+                }
+                bridge_is_nim = text == "nim";
             } else if (is_flag(arg, "--output") || is_flag(arg, "--level")) {
                 if (!bridge) {
                     throw std::runtime_error(arg + " is only valid for bridge");
@@ -182,7 +196,8 @@ int main(int argc, char** argv) {
             if (bridge_output < 0) {
                 throw std::runtime_error("bridge requires --output N (0..3)");
             }
-            command_bridge(run_config.boards.front().connection, bridge_output, bridge_level);
+            command_bridge(run_config.boards.front().connection, bridge_output, bridge_is_nim,
+                           bridge_level);
             return 0;
         }
         const Config cfg = with_duration_option(select_board(run_config, board_name), duration_s);

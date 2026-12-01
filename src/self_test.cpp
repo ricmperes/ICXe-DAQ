@@ -1430,6 +1430,11 @@ void test_bridge_registers() {
     CHECK(!are_bridge_ios_nim(0xCCu, 0x0u));
     CHECK(are_bridge_ios_nim(0x0Cu, 0x0u));
     CHECK(!are_bridge_ios_nim(0x0Cu, 0x2000u));
+    // DAQ PC value 2026-12-01: 0x8F (dip switch, TTL) -> software NIM 0x4F.
+    CHECK(with_bridge_io_level(0x8Fu, true) == 0x4Fu);
+    CHECK(are_bridge_ios_nim(with_bridge_io_level(0x8Fu, true), 0x2802u));
+    CHECK(with_bridge_io_level(0x4Fu, false) == 0xCFu);
+    CHECK(!are_bridge_ios_nim(with_bridge_io_level(0x4Fu, false), 0x0u));
 
     // Random register values: changing one output never changes the bits of another.
     std::mt19937 generator(20261127u);
@@ -1451,6 +1456,11 @@ void test_bridge_registers() {
         const uint32_t new_set = with_bridge_output_level(status_set, output, is_high);
         CHECK(((new_set >> output) & 1u) == (is_high ? 1u : 0u));
         CHECK((new_set & ~(1u << output)) == (status_set & ~(1u << output)));
+        const bool is_nim = (generator() & 1u) != 0u;
+        const uint32_t status = generator() & 0xFFFFu;
+        const uint32_t new_level = with_bridge_io_level(mux, is_nim);
+        CHECK(are_bridge_ios_nim(new_level, status) == is_nim);
+        CHECK((new_level & ~0xC0u) == (mux & ~0xC0u));
     }
 }
 
