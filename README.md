@@ -30,7 +30,10 @@ The self-test checks buffer-organization choice, JSON loading, and a waveform-fi
 ./build/icxe-daq run   --config config/overlap_on.json --duration 10
 ./build/icxe-daq scope --config config/four_boards.json --board B2 --channel 0
 ./build/icxe-daq reg   --config config/four_boards.json --board B3 --address 0x1070 [--value 0x7D]
+./build/icxe-daq bridge --config config/four_boards.json --output 3 [--level high|low]
 ```
+
+`bridge` works on the V4718 itself, not on a digitizer: it opens the bridge's own registers over the optical link (link and CONET node from the config's `connection`) and prints the function, polarity and current level of the four front-panel outputs OUT0 to OUT3 and whether they are NIM or TTL (UM8305, ch. 8). With `--level high` or `--level low` it first sets OUT N to "register set status" (multiplexer register 0x09 for OUT0 to OUT2, 0x0A for OUT3; by default the outputs show VME bus signals) and then switches it high or low (register 0x0C). Only the 4 function bits and the level bit of that one output are changed. It never writes the bridge control register and cannot reset the VME bus. The bridge is shared with the other team: agree which output is used. Purpose: the common S-IN start of all boards in step 2c.4 (PLAN.md).
 
 A config lists one or more boards ([docs/config.md](docs/config.md)). `--board NAME` picks one; it can be left out when the config has only one board. Runs on several boards at once come with step 2c.4 (PLAN.md).
 

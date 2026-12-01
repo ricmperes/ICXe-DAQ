@@ -1,6 +1,7 @@
 #include "self_test.hpp"
 
 #include "board_status.hpp"
+#include "bridge_registers.hpp"
 #include "buffers.hpp"
 #include "chunks.hpp"
 #include "coincidence.hpp"
@@ -1409,6 +1410,50 @@ void test_chunk_cutter() {
     }
 }
 
+void test_bridge_registers() {
+    // Defaults from UM8305: 0x09 = OUT0 DSn, OUT1 AS, OUT2 DTK (0x0210); 0x0A = OUT3 BERR (0x3).
+    CHECK(bridge_mux_register(0) == 0x09u && bridge_mux_register(2) == 0x09u);
+    CHECK(bridge_mux_register(3) == 0x0Au);
+    CHECK(bridge_output_function(0x0210u, 0) == 0x0u && bridge_output_function(0x0210u, 1) == 0x1u);
+    CHECK(bridge_output_function(0x0210u, 2) == 0x2u && bridge_output_function(0x3u, 3) == 0x3u);
+    CHECK(with_bridge_output_function(0x0210u, 1, 0x9u) == 0x0290u);
+    CHECK(with_bridge_output_function(0x0210u, 2, 0x9u) == 0x0910u);
+    CHECK(with_bridge_output_function(0x3u, 3, 0x9u) == 0x9u);
+    CHECK(with_bridge_output_level(0x0u, 3, true) == 0x8u);
+    CHECK(with_bridge_output_level(0xFu, 3, false) == 0x7u);
+    CHECK(bridge_output_function_name(0x0u) == "data strobe (DSn)");
+    CHECK(bridge_output_function_name(0x9u) == "register set status");
+    CHECK(throws_with([] { bridge_mux_register(4); }, "output must be 0..3"));
+    CHECK(throws_with([] { with_bridge_output_function(0u, 0, 0x10u); }, "4 bits"));
+    // NIM/TTL: software selection (bit 6) uses bit 7; hardware selection uses the dip switch.
+    CHECK(are_bridge_ios_nim(0x4Cu, 0x0u));
+    CHECK(!are_bridge_ios_nim(0xCCu, 0x0u));
+    CHECK(are_bridge_ios_nim(0x0Cu, 0x0u));
+    CHECK(!are_bridge_ios_nim(0x0Cu, 0x2000u));
+
+    // Random register values: changing one output never changes the bits of another.
+    std::mt19937 generator(20261127u);
+    for (int trial = 0; trial < 5000; ++trial) {
+        const uint32_t mux = generator() & 0xFFFFu;
+        const uint32_t status_set = generator() & 0xFFFFu;
+        const int output = static_cast<int>(generator() % 4u);
+        const uint32_t function = generator() % 16u;
+        const bool is_high = (generator() & 1u) != 0u;
+        const uint32_t new_mux = with_bridge_output_function(mux, output, function);
+        CHECK(bridge_output_function(new_mux, output) == function);
+        for (int other = 0; other < 3; ++other) {
+            if (bridge_mux_register(other) == bridge_mux_register(output) && other != output) {
+                CHECK(bridge_output_function(new_mux, other) == bridge_output_function(mux, other));
+            }
+        }
+        const uint32_t untouched_mask = output == 3 ? ~0xFu : ~(0xFu << (4 * output));
+        CHECK((new_mux & untouched_mask) == (mux & untouched_mask));
+        const uint32_t new_set = with_bridge_output_level(status_set, output, is_high);
+        CHECK(((new_set >> output) & 1u) == (is_high ? 1u : 0u));
+        CHECK((new_set & ~(1u << output)) == (status_set & ~(1u << output)));
+    }
+}
+
 void test_duration_option(const fs::path& dir) {
     CHECK(parse_duration_option("10") == 10.0);
     CHECK(parse_duration_option("2.5") == 2.5);
@@ -1724,6 +1769,7 @@ int run_self_test(const std::string& config_path) {
         test_icx3(dir);
         test_waveform_merger();
         test_chunk_cutter();
+        test_bridge_registers();
         test_bench_keys(dir);
         test_writer(dir);
     } catch (const std::exception& ex) {

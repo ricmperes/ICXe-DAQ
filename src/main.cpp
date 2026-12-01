@@ -1,3 +1,4 @@
+#include "bridge.hpp"
 #include "config.hpp"
 #include "digitizer.hpp"
 #include "self_test.hpp"
@@ -18,10 +19,12 @@ void usage(std::ostream& out) {
            "  icxe-daq run   --config <file> [--board NAME] [--max-events N] [--duration S]\n"
            "  icxe-daq scope --config <file> [--board NAME] --channel N [--duration S]\n"
            "  icxe-daq reg   --config <file> [--board NAME] --address 0xADDR [--value 0xVALUE]\n"
+           "  icxe-daq bridge --config <file> --output N [--level high|low]\n"
            "  icxe-daq --self-test [--config <file>]\n"
            "--board picks one entry of the config's boards list; it can be left out when the\n"
            "config lists only one board. --duration S replaces duration_s of the config\n"
-           "(seconds, > 0) for this run.\n";
+           "(seconds, > 0) for this run. bridge shows the V4718 front-panel outputs; with\n"
+           "--level it sets OUT N to follow software and switches it high or low.\n";
 }
 
 bool is_flag(const std::string& s, const char* name) {
@@ -54,9 +57,12 @@ int main(int argc, char** argv) {
         const bool run = cmd == "run";
         const bool scope = cmd == "scope";
         const bool reg = cmd == "reg";
+        const bool bridge = cmd == "bridge";
+        int bridge_output = -1;
+        std::optional<bool> bridge_level;
         std::optional<uint32_t> reg_address;
         std::optional<uint32_t> reg_value;
-        if (!self_test && !info && !run && !scope && !reg) {
+        if (!self_test && !info && !run && !scope && !reg && !bridge) {
             usage(std::cerr);
             return 2;
         }
@@ -130,6 +136,24 @@ int main(int argc, char** argv) {
                 } else {
                     reg_value = v;
                 }
+            } else if (is_flag(arg, "--output") || is_flag(arg, "--level")) {
+                if (!bridge) {
+                    throw std::runtime_error(arg + " is only valid for bridge");
+                }
+                if (i + 1 >= argc) {
+                    throw std::runtime_error(arg + " needs a value");
+                }
+                const std::string text = argv[++i];
+                if (arg == "--output") {
+                    if (text.size() != 1u || text[0] < '0' || text[0] > '3') {
+                        throw std::runtime_error("--output must be 0..3");
+                    }
+                    bridge_output = text[0] - '0';
+                } else if (text == "high" || text == "low") {
+                    bridge_level = text == "high";
+                } else {
+                    throw std::runtime_error("--level must be high or low");
+                }
             } else if (is_flag(arg, "--help") || arg == "-h") {
                 usage(std::cout);
                 return 0;
@@ -154,6 +178,13 @@ int main(int argc, char** argv) {
             throw std::runtime_error("pass --config <file>");
         }
         const RunConfig run_config = load_config(config);
+        if (bridge) {
+            if (bridge_output < 0) {
+                throw std::runtime_error("bridge requires --output N (0..3)");
+            }
+            command_bridge(run_config.boards.front().connection, bridge_output, bridge_level);
+            return 0;
+        }
         const Config cfg = with_duration_option(select_board(run_config, board_name), duration_s);
         if (info) {
             command_info(cfg);

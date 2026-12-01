@@ -7,3 +7,6 @@ __pycache__/
 
 .ipynb_checkpoints/
 caen_documents
+caen_lib
+daq_benchmark_tests
+PLAN.md
