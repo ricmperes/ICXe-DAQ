@@ -37,6 +37,18 @@ int64_t event_end_ns(const BoardEvent& event) {
     return event.start_ns + static_cast<int64_t>(sample_count) * kSamplePeriodNs;
 }
 
+int64_t board_trigger_ns(int64_t acquisition_start_ns, uint64_t trigger_time_ticks) {
+    return acquisition_start_ns +
+           static_cast<int64_t>(trigger_time_ticks) * kTriggerTimeTagTickNs;
+}
+
+int64_t board_event_start_ns(int64_t acquisition_start_ns, uint64_t trigger_time_ticks,
+                             uint32_t post_trigger_samples, uint32_t sample_count) {
+    const int64_t end_ns = board_trigger_ns(acquisition_start_ns, trigger_time_ticks) +
+                           static_cast<int64_t>(post_trigger_samples) * kSamplePeriodNs;
+    return end_ns - static_cast<int64_t>(sample_count) * kSamplePeriodNs;
+}
+
 WaveformMerger::WaveformMerger(int board_count) {
     if (board_count < 1) {
         throw std::runtime_error("WaveformMerger needs at least one board");

@@ -13,6 +13,7 @@ add_executable(icxe-daq
   src/main.cpp
   src/config.cpp
   src/board_status.cpp
+  src/board_sync.cpp
   src/bridge.cpp
   src/bridge_registers.cpp
   src/buffers.cpp

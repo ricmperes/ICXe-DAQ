@@ -19,7 +19,7 @@ cmake --build build
 ./build/icxe-daq --self-test --config config/default.json
 ```
 
-The self-test checks buffer-organization choice, JSON loading, and a waveform-file round trip. It does not open the digitizer.
+The self-test checks the buffer-organization choice, JSON loading, the ICX3 round trip, the merging and time ordering of several boards (also a simulated multi-board readout), the trigger comparison and the chunk rules. It does not open a digitizer.
 
 ## Commands
 
@@ -28,14 +28,15 @@ The self-test checks buffer-organization choice, JSON loading, and a waveform-fi
 ./build/icxe-daq run   --config config/overlap_on.json
 ./build/icxe-daq run   --config config/overlap_on.json --max-events 100
 ./build/icxe-daq run   --config config/overlap_on.json --duration 10
+./build/icxe-daq run   --config config/bench_2_boards.json --duration 10
 ./build/icxe-daq scope --config config/four_boards.json --board B2 --channel 0
 ./build/icxe-daq reg   --config config/four_boards.json --board B3 --address 0x1070 [--value 0x7D]
 ./build/icxe-daq bridge --config config/four_boards.json --output 3 [--io-level nim|ttl] [--level high|low]
 ```
 
-`bridge` works on the V4718 itself, not on a digitizer: it opens the bridge's own registers over the optical link (link and CONET node from the config's `connection`) and prints the function, polarity and current level of the four front-panel outputs OUT0 to OUT3 and whether they are NIM or TTL (UM8305, ch. 8). With `--level high` or `--level low` it first sets OUT N to "register set status" (multiplexer register 0x09 for OUT0 to OUT2, 0x0A for OUT3; by default the outputs show VME bus signals) and then switches it high or low (register 0x0C). Only the 4 function bits and the level bit of that one output are changed. `--io-level nim` or `ttl` sets the level of **all** bridge front-panel I/Os by software (register 0x07: bit 6 = 1 software selection, bit 7 = 0 NIM / 1 TTL; the other bits are kept); without it, a level set by the bridge's dip switch stays in force (on the DAQ PC the dip switch is TTL, 2026-12-01). The digitizers' S-IN is NIM, so the start signal needs `--io-level nim`. It never writes the bridge control register and cannot reset the VME bus. The bridge is shared with the other team; they do not use its front-panel I/Os (2026-12-01), and OUT3 is ours for the start signal. Purpose: the common S-IN start of all boards (config key `start_signal`, docs/config.md); `config/sin_test.json` is the one-board test of it (B1, OUT3 cabled to the S-IN of B1).
+`bridge` works on the V4718 itself, not on a digitizer: it opens the bridge's own registers over the optical link (link and CONET node from the config's `connection`) and prints the function, polarity and current level of the four front-panel outputs OUT0 to OUT3 and whether they are NIM or TTL (UM8305, ch. 8). With `--level high` or `--level low` it first sets OUT N to "register set status" (multiplexer register 0x09 for OUT0 to OUT2, 0x0A for OUT3; by default the outputs show VME bus signals) and then switches it high or low (register 0x0C). Only the 4 function bits and the level bit of that one output are changed. `--io-level nim` or `ttl` sets the level of **all** bridge front-panel I/Os by software (register 0x07: bit 6 = 1 software selection, bit 7 = 0 NIM / 1 TTL; the other bits are kept); on the DAQ PC bridge this register has no effect and the I/O dip switch sets the level (switched to NIM on 2026-12-01). The digitizers' S-IN is NIM; a run with `start_signal` refuses to start when the bridge I/Os are TTL. It never writes the bridge control register and cannot reset the VME bus. The bridge is shared with the other team; they do not use its front-panel I/Os (2026-12-01), and OUT3 is ours for the start signal. Purpose: the common S-IN start of all boards (config key `start_signal`, docs/config.md); `config/sin_test.json` is the one-board test of it (B1, OUT3 cabled to the S-IN of B1), `config/bench_2_boards.json` and `config/bench_4_boards.json` the multi-board tests (OUT3 through a NIM fan-out to the S-IN of every board).
 
-A config lists one or more boards ([docs/config.md](docs/config.md)). `--board NAME` picks one; it can be left out when the config has only one board. Runs on several boards at once come with step 2c.4 (PLAN.md).
+A config lists one or more boards ([docs/config.md](docs/config.md)). `run` reads all of them together into one run (several boards need `start_signal`); `run --board NAME` runs only that board. For `info`, `scope` and `reg`, `--board NAME` picks one board; it can be left out when the config has only one.
 
 `reg` reads one register, or writes it and reads it back, without resetting or programming the board. It is meant for bench tests such as the MON/Σ majority test in [docs/mon_test.md](docs/mon_test.md), which also uses the optional `trigger_requests`, `analog_monitor` and `register_writes` config keys ([docs/config.md](docs/config.md)).
 
@@ -141,28 +142,7 @@ daq_benchmark_tests/<run_id>/
   wf_00001.bin
 ```
 
-`config.json` is a copy of the JSON that was loaded. `metadata.json` holds board info, firmware, link, `Nb`, the real record length, requested and actual pre/post samples, per-channel DAC, baseline mean, RMS, and polarity, run start/end times, and a `chunks` list with the time span of each `wf_*.bin` (see [docs/data_format.md](docs/data_format.md)). The trigger time tag is stored raw and also unwrapped into a 64-bit tick count. `trigger_time_tag_tick_ns` is 8 (125 MHz). The sample period is 2 ns (500 MS/s).
-
-Events are concatenated with no extra file header. Each event is little-endian:
-
-| Bytes | Field |
-| --- | --- |
-| 4 | magic `ICX2` |
-| 4 | `uint32` event counter (digitizer header) |
-| 4 | `uint32` trigger time tag, raw |
-| 4 | `uint32` channel mask |
-| 4 | `uint32` sample count |
-| 8 | `uint64` trigger time ticks, unwrapped (8 ns since acquisition start) |
-| `2 * Nch * Ns` | `int16` ADC codes |
-
-That is a 28-byte header, then samples. Runs written before this format use `ICX1`, the same header without the 8-byte tick field (20 bytes). Only enabled channels are stored, in ascending channel number. 14-bit codes sit in 16-bit words. Disabled channels are omitted. A 1020-sample, 16-channel event is about 32 KB plus the header.
-
-```bash
-python3 tools/read_waveforms.py daq_benchmark_tests/<run_id>/wf_00000.bin \
-    --metadata daq_benchmark_tests/<run_id>/metadata.json
-```
-
-`load_waveforms(path)` memmaps the file and returns an array shaped `(n_events, n_channels, n_samples)` plus the per-event header columns. The channel axis is the enabled channels in ascending order. `metadata.json` has `channel_mask` and `enabled_channels` for that mapping.
+`config.json` is a copy of the JSON that was loaded. `metadata.json` describes the run, every board (firmware, window, trigger setup, health) and every channel (global channel number, detector, DC offset, baseline), the chunks (time span of each `wf_*.bin`) and the trigger comparison between boards. `wf_*.bin` holds ICX3 records: one record per channel waveform, a 40-byte header (board, global channel, Unix time of the first sample in ns, sample count, number of joined events) and the `int16` samples, sorted by time over all boards. Overlapping events of a board are joined into one waveform. The layout, the time rules, the chunk rules and a numpy reader are in [docs/data_format.md](docs/data_format.md). The run also writes the strax run metadata `run_metadata/<run_id>-metadata.json` next to the run folders.
 
 ## Scope frames
 

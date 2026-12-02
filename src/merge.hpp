@@ -33,6 +33,16 @@ struct BoardEvent {
 
 int64_t event_end_ns(const BoardEvent& event);
 
+// Trigger time on the board's axis: acquisition start + ticks * 8 ns.
+int64_t board_trigger_ns(int64_t acquisition_start_ns, uint64_t trigger_time_ticks);
+
+// Unix time of an event's first sample. Every event ends at its trigger + post-trigger; an
+// event shortened by an overlapping trigger (0x8000 bit 1) is cut at the front and starts
+// where the previous event of the board ends (overlap bench test, 2c.1). So
+// start = trigger + post-trigger - sample count * 2 ns.
+int64_t board_event_start_ns(int64_t acquisition_start_ns, uint64_t trigger_time_ticks,
+                             uint32_t post_trigger_samples, uint32_t sample_count);
+
 class WaveformMerger {
 public:
     explicit WaveformMerger(int board_count);
@@ -97,7 +107,8 @@ struct ChunkRecord {
 //     chunk_duration_s or chunk_max_mb) and that waveform starts at or after the end of
 //     every waveform so far, so the boundary lies in a gap of all channels. The boundary
 //     is that waveform's start. Without such a gap the chunk continues.
-//   * close / close_at_last_waveform end the last chunk as ChunkTracker does.
+//   * close ends the last chunk at the stop time (or its last waveform end if later);
+//     close_at_last_waveform ends it at its last waveform (later events not written).
 class ChunkCutter {
 public:
     ChunkCutter(int64_t run_start_ns, int64_t acquisition_start_ns, ChunkLimits limits,

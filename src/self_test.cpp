@@ -1,6 +1,7 @@
 #include "self_test.hpp"
 
 #include "board_status.hpp"
+#include "board_sync.hpp"
 #include "bridge_registers.hpp"
 #include "buffers.hpp"
 #include "chunks.hpp"
@@ -209,129 +210,31 @@ void test_chunks() {
         CHECK(u.unwrap(200u, read) == wrap + 200);
     }
 
-    // Chunks: record 1020 samples (2040 ns), pre-trigger 204 samples (408 ns), post 816.
-    const int64_t run_start = acq - 5000000;  // run start 5 ms before acquisition
-    ChunkTracker tr(run_start, acq, 816);
-    // ticks of 10 events; 4 per file -> files 0, 0, 0, 0, 1, 1, 1, 1, 2, 2
-    const uint64_t ticks[] = {10, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000};
-    for (int i = 0; i < 10; ++i) {
-        const int file = i / 4;
-        tr.add_event(file, "wf_0000" + std::to_string(file) + ".bin", static_cast<uint32_t>(i),
-                     ticks[i], 1020);
-    }
-    CHECK(tr.chunks().size() == 3);
-    CHECK(!tr.chunks().back().end_ns.has_value());
-    const int64_t stop = acq + 9000LL * 8 + 50000000;
-    const int64_t last_end = tr.close(stop);
-    const auto& c = tr.chunks();
-    CHECK(last_end == stop);
-    CHECK(c[0].n_events == 4 && c[1].n_events == 4 && c[2].n_events == 2);
-    CHECK(c[1].first_event_counter == 4 && c[1].last_event_counter == 7);
-    CHECK(c[2].file == "wf_00002.bin");
-    // First waveform starts 408 ns before its trigger at 80 ns, i.e. before acq.
-    CHECK(c[0].first_waveform_start_ns == acq + 80 - 408);
-    CHECK(c[0].start_ns == c[0].first_waveform_start_ns);
-    CHECK(c[0].start_ns >= run_start);
-    for (std::size_t i = 0; i < c.size(); ++i) {
-        CHECK(c[i].end_ns.has_value());
-        CHECK(c[i].start_ns <= c[i].first_waveform_start_ns);
-        CHECK(c[i].last_waveform_end_ns <= *c[i].end_ns);
-        if (i + 1 < c.size()) {
-            CHECK(*c[i].end_ns == c[i + 1].start_ns);
-        }
-    }
-    // Boundary is the next chunk's first waveform start.
-    CHECK(*c[0].end_ns == tr.waveform_start_ns(4000, 1020));
+}
 
-    // Overlapping waveforms at a boundary: the earlier chunk keeps its waveform.
-    {
-        ChunkTracker ov(acq, acq, 816);
-        ov.add_event(0, "wf_00000.bin", 0, 1000, 1020);
-        ov.add_event(1, "wf_00001.bin", 1, 1100, 1020);  // 800 ns later, record is 2040 ns
-        CHECK(*ov.chunks()[0].end_ns == ov.waveform_end_ns(1000));
-        CHECK(ov.chunks()[1].start_ns == ov.waveform_end_ns(1000));
-    }
-    // Clock drift: a last waveform after the PC stop time extends the last chunk.
-    {
-        ChunkTracker dr(acq, acq, 1000);
-        dr.add_event(0, "wf_00000.bin", 0, 1000000, 1000);
-        const int64_t end = dr.close(acq + 1000);
-        CHECK(end == dr.waveform_end_ns(1000000));
-    }
-    // Events not written after the last one (--max-events, error): the last chunk ends at
-    // its last waveform, not at the later stop time, and keeps the boundaries before it.
-    {
-        ChunkTracker cut(acq, acq, 816);
-        cut.add_event(0, "wf_00000.bin", 0, 1000, 1020);
-        cut.add_event(1, "wf_00001.bin", 1, 5000, 1020);
-        cut.add_event(1, "wf_00001.bin", 2, 6000, 1020);
-        const int64_t end = cut.close_at_last_waveform(acq + 50000000);
-        CHECK(end == cut.waveform_end_ns(6000));
-        CHECK(*cut.chunks().back().end_ns == end);
-        CHECK(*cut.chunks()[0].end_ns == cut.chunks()[1].start_ns);
-        ChunkTracker empty(acq, acq, 816);
-        CHECK(empty.close_at_last_waveform(acq + 7) == acq + 7);
-        CHECK(empty.chunks().empty());
-    }
-    // Random runs: closing at the last waveform never claims time after it, and closing
-    // at a later stop time ends exactly there.
-    {
-        std::mt19937 generator(20261127u);
-        std::uniform_int_distribution<uint64_t> any_step(1, 200000);
-        std::uniform_int_distribution<uint32_t> any_length(100, 3000);
-        for (int trial = 0; trial < 200; ++trial) {
-            ChunkTracker at_waveform(acq, acq, 816);
-            ChunkTracker at_stop(acq, acq, 816);
-            uint64_t event_ticks = 0;
-            for (uint32_t counter = 0; counter < 50; ++counter) {
-                event_ticks += any_step(generator);
-                const uint32_t length = any_length(generator);
-                const int file = static_cast<int>(counter / 7);
-                const std::string name = "wf_" + std::to_string(file) + ".bin";
-                at_waveform.add_event(file, name, counter, event_ticks, length);
-                at_stop.add_event(file, name, counter, event_ticks, length);
-            }
-            const int64_t last_waveform_end = at_waveform.waveform_end_ns(event_ticks);
-            CHECK(at_waveform.close_at_last_waveform(last_waveform_end + 1000000) ==
-                  last_waveform_end);
-            CHECK(at_stop.close(last_waveform_end + 1000000) == last_waveform_end + 1000000);
-            const auto& chunks = at_waveform.chunks();
-            for (std::size_t i = 0; i + 1 < chunks.size(); ++i) {
-                CHECK(*chunks[i].end_ns == chunks[i + 1].start_ns);
-            }
-        }
-    }
-    // A trigger right at the start never moves the first chunk before the run start.
-    {
-        ChunkTracker early(acq, acq, 20);  // pre-trigger 1000 of 1020 samples
-        early.add_event(0, "wf_00000.bin", 0, 0, 1020);
-        CHECK(early.chunks()[0].start_ns == acq);
-    }
-    // Overlap bench test (record 2500, pre 750, post 1750): a trigger dt after a full
-    // event gives an event of dt / 2 ns samples that starts where the full event ends.
-    // Measured: dt 4096 ns -> 2048 samples, dt 2144 ns -> 1072 samples.
-    {
-        ChunkTracker bench(acq, acq, 1750);
-        CHECK(bench.waveform_start_ns(1000, 2500) == acq + 1000 * 8 - 750 * 2);
-        bench.add_event(0, "wf_00000.bin", 0, 1000, 2500);
-        bench.add_event(0, "wf_00000.bin", 1, 1000 + 4096 / 8, 2048);
-        CHECK(bench.waveform_start_ns(1000 + 4096 / 8, 2048) == bench.waveform_end_ns(1000));
-        CHECK(bench.chunks()[0].last_waveform_end_ns == bench.waveform_end_ns(1000 + 4096 / 8));
-        CHECK(bench.waveform_start_ns(1000 + 2144 / 8, 1072) == bench.waveform_end_ns(1000));
-    }
+void test_event_times() {
+    constexpr int64_t s = 1000000000LL;
+    const int64_t acq = 1700000000LL * s;
+    // Record 2500, pre 750, post 1750: a full event starts pre-trigger before its trigger.
+    CHECK(board_trigger_ns(acq, 1000) == acq + 8000);
+    CHECK(board_event_start_ns(acq, 1000, 1750, 2500) == acq + 1000 * 8 - 750 * 2);
+    // A trigger right at the start: the waveform begins before the acquisition start.
+    CHECK(board_event_start_ns(acq, 0, 20, 1020) == acq - 1000 * 2);
+    // Overlap bench test: a trigger dt after a full event gives an event of dt / 2 ns
+    // samples that starts where the full event ends (dt 4096 ns -> 2048, 2144 ns -> 1072).
+    const int64_t full_end = board_event_start_ns(acq, 1000, 1750, 2500) + 2500 * 2;
+    CHECK(board_event_start_ns(acq, 1000 + 4096 / 8, 1750, 2048) == full_end);
+    CHECK(board_event_start_ns(acq, 1000 + 2144 / 8, 1750, 1072) == full_end);
     // Same rule for any spacing on the 8 ns tick grid shorter than the record.
-    {
-        ChunkTracker any(acq, acq, 1750);
-        std::mt19937 generator(20261125u);
-        std::uniform_int_distribution<uint64_t> first_tick(0, 1u << 30);
-        std::uniform_int_distribution<uint32_t> spacing_ticks(1, 2500 * 2 / 8 - 1);
-        for (int trial = 0; trial < 2000; ++trial) {
-            const uint64_t first = first_tick(generator);
-            const uint32_t spacing = spacing_ticks(generator);
-            const uint32_t short_count = spacing * 8 / 2;
-            const int64_t short_start = any.waveform_start_ns(first + spacing, short_count);
-            CHECK(short_start == any.waveform_end_ns(first));
-        }
+    std::mt19937 generator(20261125u);
+    std::uniform_int_distribution<uint64_t> first_tick(0, 1u << 30);
+    std::uniform_int_distribution<uint32_t> spacing_ticks(1, 2500 * 2 / 8 - 1);
+    for (int trial = 0; trial < 2000; ++trial) {
+        const uint64_t first = first_tick(generator);
+        const uint32_t spacing = spacing_ticks(generator);
+        const uint32_t short_count = spacing * 8 / 2;
+        const int64_t first_end = board_event_start_ns(acq, first, 1750, 2500) + 2500 * 2;
+        CHECK(board_event_start_ns(acq, first + spacing, 1750, short_count) == first_end);
     }
 }
 
@@ -1644,131 +1547,391 @@ void test_board_status() {
     }
 }
 
-void test_writer(const fs::path& dir) {
-    const fs::path run = dir / "writer";
-    fs::remove_all(run);
-    fs::create_directories(run);
+void test_board_clock_offset_bound() {
+    constexpr int64_t s = 1000000000LL;
+    const int64_t acq = 1700000000LL * s;
+    {
+        BoardClockOffsetBound bound(200000, acq, 100.0);
+        CHECK(bound.bound_at(acq) == 200000);
+        CHECK(bound.bound_at(acq + s) == 300000);
+        CHECK(bound.bound_at(acq - s) == 200000);
+        bound.observe_event(acq + s - 30000, acq + s);
+        CHECK(bound.bound_at(acq + s) == 30000);
+        CHECK(bound.bound_at(acq + 2 * s) == 130000);
+        bound.observe_event(acq + 2 * s - 500000, acq + 2 * s);
+        CHECK(bound.bound_at(acq + 2 * s) == 130000);
+        CHECK(throws_with([&] { BoardClockOffsetBound(0, acq, -1.0); }, "drift"));
+    }
+    CHECK(earliest_unread_trigger_ns(acq, 1000, 3500, 1000000) == acq - 1000 - 3500 - 1000000);
 
-    WaveformEvent ev;
-    ev.channel_mask = 0x5u;
-    ev.sample_count = 8;
-    ev.samples.resize(16);
-    for (int ch_i = 0; ch_i < 2; ++ch_i) {
-        for (int s = 0; s < 8; ++s) {
-            ev.samples[static_cast<std::size_t>(ch_i * 8 + s)] =
-                static_cast<int16_t>((ch_i == 0 ? 0 : 2) * 1000 + s);
+    // Random boards: offset(t) = start delay + drift * (t - acq), |drift| < 100 ppm. Events
+    // are read after their trigger; the bound must never fall below the true offset, and
+    // an event not yet in memory at an empty read must not trigger before the returned time.
+    std::mt19937 generator(20261202u);
+    std::uniform_int_distribution<int64_t> any_delay(0, 500000);
+    std::uniform_real_distribution<double> any_drift_ppm(-99.0, 99.0);
+    std::uniform_int_distribution<int64_t> any_gap(1000, 20000000);
+    std::uniform_int_distribution<int64_t> any_read_lag(0, 2000000);
+    std::uniform_int_distribution<int64_t> any_board_latency(0, 1000000);
+    constexpr int64_t kPostNs = 3500;
+    constexpr int64_t kMarginNs = 1000000;
+    int bound_failures = 0;
+    int loose_failures = 0;
+    int unread_failures = 0;
+    for (int trial = 0; trial < 300; ++trial) {
+        const int64_t delay = any_delay(generator);
+        const double drift = any_drift_ppm(generator) * 1e-6;
+        const auto offset_at = [&](int64_t time_ns) {
+            return delay + std::llround(drift * static_cast<double>(time_ns - acq));
+        };
+        BoardClockOffsetBound bound(delay, acq, 100.0);
+        std::vector<int64_t> true_triggers;
+        int64_t trigger = acq + delay;
+        for (int event = 0; event < 200; ++event) {
+            trigger += any_gap(generator);
+            true_triggers.push_back(trigger);
         }
-    }
-
-    {
-        WaveformWriter writer(run);
-        for (uint32_t i = 0; i < 3; ++i) {
-            ev.event_counter = 1000u + i;
-            ev.trigger_time_tag = 50u + i;
-            ev.trigger_time_ticks = (3ull << 31) + 50u + i;
-            writer.write_event(ev, i == 2u);
-            CHECK(writer.bytes_in_file() == (i == 2u ? 1u : i + 1u) * encoded_event_bytes(ev));
-        }
-        writer.flush();
-        CHECK(encoded_event_bytes(ev) == encode_waveform_event(ev).size());
-        CHECK(writer.events_written() == 3);
-        CHECK(writer.filenames().size() == 2);
-        CHECK(writer.filenames()[0] == "wf_00000.bin");
-        CHECK(writer.filenames()[1] == "wf_00001.bin");
-    }
-
-    const auto first = read_waveform_file(run / "wf_00000.bin");
-    const auto second = read_waveform_file(run / "wf_00001.bin");
-    CHECK(first.size() == 2);
-    CHECK(second.size() == 1);
-    CHECK(first[0].event_counter == 1000);
-    CHECK(first[1].trigger_time_tag == 51);
-    CHECK(first[1].trigger_time_ticks == (3ull << 31) + 51u);
-    CHECK(second[0].trigger_time_ticks == (3ull << 31) + 52u);
-    CHECK(first[0].channel_mask == 0x5u);
-    CHECK(first[0].sample_count == 8);
-    CHECK(first[0].samples.size() == 16);
-    CHECK(first[0].samples[0] == 0);
-    CHECK(first[0].samples[7] == 7);
-    CHECK(first[0].samples[8] == 2000);
-    CHECK(second[0].event_counter == 1002);
-    CHECK(second[0].samples[9] == 2001);
-    CHECK(fs::file_size(run / "wf_00000.bin") == 2 * (28 + 16 * 2));
-    CHECK(fs::file_size(run / "wf_00001.bin") == 28 + 16 * 2);
-    {
-        std::ifstream in(run / "wf_00000.bin", std::ios::binary);
-        char magic[4] = {};
-        in.read(magic, 4);
-        CHECK(std::string(magic, 4) == "ICX2");
-    }
-
-    // An ICX1 event (20-byte header, no tick field) is still read.
-    {
-        std::string v1 = "ICX1";
-        const uint32_t fields[] = {7u, 1234u, 0x1u, 2u};
-        for (uint32_t f : fields) {
-            for (int b = 0; b < 4; ++b) {
-                v1.push_back(static_cast<char>((f >> (8 * b)) & 0xffu));
+        for (const int64_t true_trigger : true_triggers) {
+            const int64_t read_ns = true_trigger + kPostNs + any_read_lag(generator);
+            bound.observe_event(true_trigger - offset_at(true_trigger), read_ns);
+            const int64_t later = read_ns + any_gap(generator);
+            if (bound.bound_at(read_ns) < offset_at(read_ns) ||
+                bound.bound_at(later) < offset_at(later)) {
+                ++bound_failures;
+            }
+            if (bound.bound_at(read_ns) > offset_at(read_ns) + kPostNs + 2000000 + 1000) {
+                ++loose_failures;
             }
         }
-        v1 += std::string("\x05\x00\x06\x00", 4);
-        const fs::path v1_path = run / "v1.bin";
-        {
-            std::ofstream out(v1_path, std::ios::binary);
-            out.write(v1.data(), static_cast<std::streamsize>(v1.size()));
-        }
-        const auto old = read_waveform_file(v1_path);
-        CHECK(old.size() == 1);
-        CHECK(old[0].event_counter == 7);
-        CHECK(old[0].trigger_time_tag == 1234);
-        CHECK(old[0].trigger_time_ticks == 1234);
-        CHECK(old[0].samples.size() == 2 && old[0].samples[1] == 6);
-    }
-
-    // Events of different lengths in one file, as written with overlapping triggers.
-    {
-        const fs::path mixed_run = dir / "writer-mixed";
-        fs::remove_all(mixed_run);
-        fs::create_directories(mixed_run);
-        const uint32_t lengths[] = {8u, 3u, 8u};
-        {
-            WaveformWriter writer(mixed_run);
-            for (uint32_t i = 0; i < 3; ++i) {
-                WaveformEvent mixed;
-                mixed.event_counter = i;
-                mixed.channel_mask = 0x5u;
-                mixed.sample_count = lengths[i];
-                for (uint32_t s = 0; s < 2 * lengths[i]; ++s) {
-                    mixed.samples.push_back(static_cast<int16_t>(100 * i + s));
+        BoardClockOffsetBound replay(delay, acq, 100.0);
+        std::size_t next_unread = 0;
+        for (int64_t read_start = acq; read_start < true_triggers.back();
+             read_start += any_gap(generator)) {
+            while (next_unread < true_triggers.size()) {
+                const int64_t true_trigger = true_triggers[next_unread];
+                const int64_t in_memory_ns =
+                    true_trigger + kPostNs + any_board_latency(generator);
+                if (in_memory_ns > read_start) {
+                    break;
                 }
-                writer.write_event(mixed, false);
+                replay.observe_event(true_trigger - offset_at(true_trigger), read_start);
+                ++next_unread;
             }
-            writer.flush();
+            const int64_t limit = earliest_unread_trigger_ns(
+                read_start, replay.bound_at(read_start), kPostNs, kMarginNs);
+            for (std::size_t index = next_unread; index < true_triggers.size(); ++index) {
+                const int64_t true_trigger = true_triggers[index];
+                if (true_trigger - offset_at(true_trigger) < limit) {
+                    ++unread_failures;
+                }
+            }
         }
-        const auto back = read_waveform_file(mixed_run / "wf_00000.bin");
-        CHECK(back.size() == 3);
-        CHECK(back[1].sample_count == 3u && back[1].samples.size() == 6u);
-        CHECK(back[1].samples[5] == 105);
-        CHECK(back[2].sample_count == 8u && back[2].samples[0] == 200);
-        CHECK(fs::file_size(mixed_run / "wf_00000.bin") == 3 * 28 + 2 * 2 * (8 + 3 + 8));
     }
+    CHECK(bound_failures == 0);
+    CHECK(loose_failures == 0);
+    CHECK(unread_failures == 0);
+}
 
-    const std::string frame = encode_scope_frame(ev.samples.data(), 4);
+void test_trigger_matcher() {
+    {
+        TriggerMatcher matcher(3, 100);
+        for (const int64_t time : {1000, 2000, 3000}) {
+            matcher.add(0, static_cast<uint32_t>(time / 1000 - 1), time);
+            matcher.add(1, static_cast<uint32_t>(time / 1000 - 1), time + 8);
+        }
+        matcher.add(2, 0, 1000);
+        matcher.add(2, 1, 3000);
+        const std::vector<TriggerMismatch> mismatches = matcher.take_decided();
+        for (int board = 0; board < 3; ++board) {
+            matcher.mark_read_until(board, 10000);
+        }
+        CHECK(matcher.take_decided().empty());
+        CHECK(mismatches.size() == 1u);
+        CHECK(mismatches[0].trigger_ns == 2000);
+        CHECK(mismatches[0].event_counters[0] == 1u && mismatches[0].event_counters[1] == 1u);
+        CHECK(!mismatches[0].event_counters[2]);
+        CHECK(matcher.triggers_matched() == 2u && matcher.triggers_mismatched() == 1u);
+        CHECK(matcher.triggers_missing() == std::vector<uint64_t>({0, 0, 1}));
+        const TriggerOffsetSummary& second = matcher.offsets_to_first_board()[1];
+        CHECK(second.count == 2u && second.minimum_ns == 8 && second.maximum_ns == 8);
+        CHECK(matcher.offsets_to_first_board()[2].maximum_ns == 0);
+    }
+    {
+        TriggerMatcher matcher(2, 100);
+        matcher.add(0, 7, 1000);
+        CHECK(matcher.take_decided().empty());
+        matcher.mark_read_until(1, 900);
+        CHECK(matcher.take_decided().empty());
+        matcher.mark_read_until(1, 1100);
+        const std::vector<TriggerMismatch> missing_on_second = matcher.take_decided();
+        CHECK(missing_on_second.size() == 1u && missing_on_second[0].event_counters[0] == 7u);
+        matcher.add(1, 8, 5000);
+        CHECK(matcher.take_decided().empty());
+        CHECK(matcher.take_all().size() == 1u);
+        CHECK(matcher.triggers_missing() == std::vector<uint64_t>({1, 1}));
+        CHECK(throws_with([&] { matcher.add(1, 9, 4000); }, "before the previous event"));
+    }
+    CHECK(throws_with([] { TriggerMatcher(0, 100); }, "at least one board"));
+
+    // Random runs: boards miss triggers at random and are read in random order. Every
+    // trigger missed by some boards must be reported once, at its time, with the right
+    // boards; every other trigger is matched.
+    std::mt19937 generator(20261203u);
+    std::uniform_int_distribution<int> any_board_count(1, 4);
+    std::uniform_int_distribution<int64_t> any_spacing(1000, 50000);
+    std::uniform_int_distribution<int64_t> any_jitter(0, 24);
+    std::uniform_int_distribution<int64_t> any_board_offset(0, 40);
+    std::uniform_int_distribution<int64_t> any_read_step(0, 200000);
+    std::bernoulli_distribution is_missed(0.05);
+    int failures = 0;
+    for (int trial = 0; trial < 300; ++trial) {
+        const int board_count = any_board_count(generator);
+        std::vector<int64_t> board_offsets;
+        for (int board = 0; board < board_count; ++board) {
+            board_offsets.push_back(any_board_offset(generator));
+        }
+        std::vector<int64_t> triggers;
+        std::vector<std::vector<bool>> has_trigger;
+        std::vector<std::vector<std::pair<uint32_t, int64_t>>> board_events(
+            static_cast<std::size_t>(board_count));
+        int64_t time = 0;
+        for (int index = 0; index < 400; ++index) {
+            time += any_spacing(generator);
+            std::vector<bool> seen;
+            for (int board = 0; board < board_count; ++board) {
+                seen.push_back(!is_missed(generator));
+            }
+            if (std::none_of(seen.begin(), seen.end(), [](bool is_seen) { return is_seen; })) {
+                continue;
+            }
+            triggers.push_back(time);
+            for (int board = 0; board < board_count; ++board) {
+                if (seen[static_cast<std::size_t>(board)]) {
+                    auto& events = board_events[static_cast<std::size_t>(board)];
+                    events.emplace_back(static_cast<uint32_t>(events.size()),
+                                        time + board_offsets[static_cast<std::size_t>(board)] +
+                                            any_jitter(generator));
+                }
+            }
+            has_trigger.push_back(seen);
+        }
+        TriggerMatcher matcher(board_count, 100);
+        std::vector<TriggerMismatch> reported;
+        std::vector<std::size_t> next_event(static_cast<std::size_t>(board_count), 0);
+        std::vector<int64_t> read_until(static_cast<std::size_t>(board_count), 0);
+        std::uniform_int_distribution<int> any_board(0, board_count - 1);
+        while (true) {
+            const auto board = static_cast<std::size_t>(any_board(generator));
+            read_until[board] += any_read_step(generator);
+            const auto& events = board_events[board];
+            while (next_event[board] < events.size() &&
+                   events[next_event[board]].second < read_until[board]) {
+                matcher.add(static_cast<int>(board), events[next_event[board]].first,
+                            events[next_event[board]].second);
+                ++next_event[board];
+            }
+            matcher.mark_read_until(static_cast<int>(board), read_until[board]);
+            for (TriggerMismatch& mismatch : matcher.take_decided()) {
+                reported.push_back(std::move(mismatch));
+            }
+            if (*std::min_element(read_until.begin(), read_until.end()) > time + 1000) {
+                break;
+            }
+        }
+        for (TriggerMismatch& mismatch : matcher.take_all()) {
+            reported.push_back(std::move(mismatch));
+        }
+        std::vector<uint64_t> expected_missing(static_cast<std::size_t>(board_count), 0);
+        std::size_t expected_mismatches = 0;
+        std::size_t report_index = 0;
+        for (std::size_t index = 0; index < triggers.size(); ++index) {
+            const std::vector<bool>& seen = has_trigger[index];
+            if (std::all_of(seen.begin(), seen.end(), [](bool is_seen) { return is_seen; })) {
+                continue;
+            }
+            ++expected_mismatches;
+            for (std::size_t board = 0; board < seen.size(); ++board) {
+                expected_missing[board] += seen[board] ? 0u : 1u;
+            }
+            if (report_index >= reported.size()) {
+                ++failures;
+                continue;
+            }
+            const TriggerMismatch& mismatch = reported[report_index++];
+            if (mismatch.trigger_ns < triggers[index] ||
+                mismatch.trigger_ns > triggers[index] + 64) {
+                ++failures;
+            }
+            for (std::size_t board = 0; board < seen.size(); ++board) {
+                if (mismatch.event_counters[board].has_value() != seen[board]) {
+                    ++failures;
+                }
+            }
+        }
+        if (reported.size() != expected_mismatches ||
+            matcher.triggers_mismatched() != expected_mismatches ||
+            matcher.triggers_matched() != triggers.size() - expected_mismatches ||
+            matcher.triggers_missing() != expected_missing) {
+            ++failures;
+        }
+    }
+    CHECK(failures == 0);
+}
+
+// The readout rule of a multi-board run without hardware: boards share the triggers (some
+// close enough to overlap), their clock lags the PC by a start delay plus drift, an event
+// reaches the memory up to 1 ms after its window, and blocks hold at most 32 events. After a
+// block that empties a board, the run marks it read until earliest_unread_trigger_ns -
+// pre-trigger. The waveforms released by the merger must come out in time order, complete,
+// and joined where events overlap.
+void test_multiboard_readout_order() {
+    constexpr int64_t s = 1000000000LL;
+    const int64_t acq = 1700000000LL * s;
+    constexpr int64_t kPreNs = 1500;
+    constexpr int64_t kPostNs = 3500;
+    constexpr int kBlockEvents = 32;
+    std::mt19937 generator(20261204u);
+    std::uniform_int_distribution<int> any_board_count(1, 4);
+    std::uniform_int_distribution<int64_t> any_far_spacing(1000, 400000);
+    std::uniform_int_distribution<int64_t> any_close_spacing(250, 600);
+    std::bernoulli_distribution is_close(0.2);
+    std::uniform_int_distribution<int64_t> any_delay(0, 200000);
+    std::uniform_real_distribution<double> any_drift_ppm(-99.0, 99.0);
+    std::uniform_int_distribution<int64_t> any_latency(0, 1000000);
+    std::uniform_int_distribution<int64_t> any_poll_step(0, 3000000);
+    int order_failures = 0;
+    int count_failures = 0;
+    for (int trial = 0; trial < 200; ++trial) {
+        const int board_count = any_board_count(generator);
+        const int64_t delay = any_delay(generator);
+        const double drift = any_drift_ppm(generator) * 1e-6;
+        const auto true_time = [&](int64_t axis_ns) {
+            return axis_ns + delay + std::llround(drift * static_cast<double>(axis_ns - acq));
+        };
+        struct SimulatedEvent {
+            BoardEvent event;
+            int64_t trigger_ns = 0;
+            int64_t in_memory_ns = 0;
+        };
+        std::vector<std::vector<SimulatedEvent>> board_events(
+            static_cast<std::size_t>(board_count));
+        std::vector<int64_t> chain_count(static_cast<std::size_t>(board_count), 0);
+        int64_t trigger_ticks = 10;
+        for (int index = 0; index < 300; ++index) {
+            trigger_ticks += is_close(generator) ? any_close_spacing(generator)
+                                                 : any_far_spacing(generator);
+            const int64_t trigger_ns = acq + trigger_ticks * 8;
+            for (int board = 0; board < board_count; ++board) {
+                auto& events = board_events[static_cast<std::size_t>(board)];
+                int64_t start_ns = trigger_ns - kPreNs;
+                const int64_t end_ns = trigger_ns + kPostNs;
+                const bool overlaps =
+                    !events.empty() && start_ns < event_end_ns(events.back().event);
+                if (overlaps) {
+                    start_ns = event_end_ns(events.back().event);
+                } else {
+                    ++chain_count[static_cast<std::size_t>(board)];
+                }
+                SimulatedEvent simulated;
+                simulated.event.event_counter = static_cast<uint32_t>(events.size());
+                simulated.event.trigger_time_ticks = static_cast<uint64_t>(trigger_ticks);
+                simulated.event.start_ns = start_ns;
+                ChannelSamples channel;
+                channel.board_channel = 0;
+                channel.global_channel = static_cast<int16_t>(16 * board);
+                channel.samples.assign(static_cast<std::size_t>((end_ns - start_ns) / 2),
+                                       static_cast<int16_t>(index));
+                simulated.event.channels.push_back(channel);
+                simulated.trigger_ns = trigger_ns;
+                simulated.in_memory_ns = true_time(end_ns) + any_latency(generator);
+                events.push_back(std::move(simulated));
+            }
+        }
+        WaveformMerger merger(board_count);
+        std::vector<BoardClockOffsetBound> bounds;
+        for (int board = 0; board < board_count; ++board) {
+            bounds.emplace_back(delay + 50000, acq + delay + 50000, 100.0);
+        }
+        std::vector<std::size_t> next_event(static_cast<std::size_t>(board_count), 0);
+        std::vector<ChannelWaveform> released;
+        const auto release = [&](std::vector<ChannelWaveform> waveforms) {
+            for (ChannelWaveform& waveform : waveforms) {
+                released.push_back(std::move(waveform));
+            }
+        };
+        const int64_t last_in_memory_ns = [&] {
+            int64_t latest = 0;
+            for (const auto& events : board_events) {
+                for (const SimulatedEvent& simulated : events) {
+                    latest = std::max(latest, simulated.in_memory_ns);
+                }
+            }
+            return latest;
+        }();
+        for (int64_t pc_ns = acq + delay + 50000; pc_ns <= last_in_memory_ns + 2000000;
+             pc_ns += any_poll_step(generator)) {
+            for (int board = 0; board < board_count; ++board) {
+                const auto index = static_cast<std::size_t>(board);
+                const auto& events = board_events[index];
+                int events_in_block = 0;
+                while (events_in_block < kBlockEvents && next_event[index] < events.size() &&
+                       events[next_event[index]].in_memory_ns <= pc_ns) {
+                    const SimulatedEvent& simulated = events[next_event[index]];
+                    bounds[index].observe_event(simulated.trigger_ns, pc_ns + 1000);
+                    merger.add_event(board, simulated.event);
+                    ++next_event[index];
+                    ++events_in_block;
+                }
+                if (events_in_block < kBlockEvents) {
+                    const int64_t trigger_limit = earliest_unread_trigger_ns(
+                        pc_ns, bounds[index].bound_at(pc_ns), kPostNs, 1000000);
+                    merger.mark_read_until(board, trigger_limit - kPreNs);
+                }
+            }
+            release(merger.take_ready());
+        }
+        for (int board = 0; board < board_count; ++board) {
+            const auto index = static_cast<std::size_t>(board);
+            for (; next_event[index] < board_events[index].size(); ++next_event[index]) {
+                merger.add_event(board, board_events[index][next_event[index]].event);
+            }
+        }
+        release(merger.take_all());
+        for (std::size_t index = 1; index < released.size(); ++index) {
+            const ChannelWaveform& previous = released[index - 1];
+            const ChannelWaveform& current = released[index];
+            if (current.time_ns < previous.time_ns ||
+                (current.time_ns == previous.time_ns &&
+                 current.global_channel < previous.global_channel)) {
+                ++order_failures;
+            }
+        }
+        int64_t expected_waveforms = 0;
+        for (const int64_t chains : chain_count) {
+            expected_waveforms += chains;
+        }
+        uint64_t events_in_waveforms = 0;
+        for (const ChannelWaveform& waveform : released) {
+            events_in_waveforms += waveform.n_events;
+        }
+        if (static_cast<int64_t>(released.size()) != expected_waveforms ||
+            events_in_waveforms != 300u * static_cast<uint64_t>(board_count)) {
+            ++count_failures;
+        }
+    }
+    CHECK(order_failures == 0);
+    CHECK(count_failures == 0);
+}
+
+void test_scope_frame() {
+    const std::vector<int16_t> samples = {5, -1, 7, 8, 9};
+    const std::string frame = encode_scope_frame(samples.data(), 4);
     CHECK(frame.size() == 8 + 8);
     CHECK(frame[0] == 'S' && frame[1] == 'C' && frame[2] == 'P' && frame[3] == '1');
     CHECK(static_cast<uint8_t>(frame[4]) == 4);
     CHECK(static_cast<uint8_t>(frame[5]) == 0);
-
-    std::vector<uint8_t> trunc = { 'I', 'C', 'X', '1', 1, 0, 0, 0 };
-    const fs::path trunc_path = run / "trunc.bin";
-    {
-        std::ofstream out(trunc_path, std::ios::binary);
-        out.write(reinterpret_cast<const char*>(trunc.data()),
-                  static_cast<std::streamsize>(trunc.size()));
-    }
-    CHECK(throws_with([&] { read_waveform_file(trunc_path); }, "truncated"));
-
-    std::cout << "selftest_waveform=" << (run / "wf_00000.bin").string() << "\n";
+    CHECK(static_cast<uint8_t>(frame[8]) == 5);
+    CHECK(static_cast<uint8_t>(frame[10]) == 0xff && static_cast<uint8_t>(frame[11]) == 0xff);
 }
 
 }  // namespace
@@ -1782,6 +1945,10 @@ int run_self_test(const std::string& config_path) {
         test_run_registry(dir);
         test_buffers();
         test_chunks();
+        test_event_times();
+        test_board_clock_offset_bound();
+        test_trigger_matcher();
+        test_multiboard_readout_order();
         test_common_sample_count();
         test_sample_count_summary();
         test_board_status();
@@ -1798,7 +1965,7 @@ int run_self_test(const std::string& config_path) {
         test_chunk_cutter();
         test_bridge_registers();
         test_bench_keys(dir);
-        test_writer(dir);
+        test_scope_frame();
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "FAIL exception: %s\n", ex.what());
         ++g_fails;

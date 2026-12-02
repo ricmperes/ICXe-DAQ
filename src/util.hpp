@@ -149,11 +149,5 @@ inline constexpr uint32_t kSamplePeriodNs = 2;
 // result is the same whether bit 31 is the counter MSB or a roll-over flag.
 inline constexpr uint64_t kTriggerTimeTagWrapTicks = 1ull << 31;
 
-// ICX2: ICX1 header plus a uint64 unwrapped trigger time (8 ns ticks since
-// the run's acquisition start). ICX1 files are still read.
-inline constexpr char kWaveMagic[4] = {'I', 'C', 'X', '2'};
-inline constexpr char kWaveMagicV1[4] = {'I', 'C', 'X', '1'};
 inline constexpr char kScopeMagic[4] = {'S', 'C', 'P', '1'};
-inline constexpr uint32_t kWaveHeaderBytes = 28;
-inline constexpr uint32_t kWaveHeaderBytesV1 = 20;
 inline constexpr uint32_t kScopeHeaderBytes = 8;

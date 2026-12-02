@@ -1,6 +1,6 @@
 # Proposal: ICX3 data format, channel map and run metadata (step 2c.4)
 
-Status: **draft for review**, nothing implemented. Once agreed, the final text moves into `docs/data_format.md` and `docs/config.md`, and this file is deleted.
+Status: **implemented** (2c.4 parts a to d, 2026-12-02). The reference is now [data_format.md](data_format.md) and [config.md](config.md); this file is kept as the record of the review and its decisions.
 
 Goals:
 

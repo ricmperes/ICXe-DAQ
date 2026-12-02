@@ -10,6 +10,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -21,11 +22,12 @@ void usage(std::ostream& out) {
            "  icxe-daq reg   --config <file> [--board NAME] --address 0xADDR [--value 0xVALUE]\n"
            "  icxe-daq bridge --config <file> --output N [--io-level nim|ttl] [--level high|low]\n"
            "  icxe-daq --self-test [--config <file>]\n"
-           "--board picks one entry of the config's boards list; it can be left out when the\n"
-           "config lists only one board. --duration S replaces duration_s of the config\n"
-           "(seconds, > 0) for this run. bridge shows the V4718 front-panel outputs; with\n"
-           "--io-level it switches all bridge I/Os to NIM or TTL; with --level it sets OUT N to\n"
-           "follow software and switches it high or low.\n";
+           "run reads every board of the config together, or only the one given with --board.\n"
+           "For the other commands --board picks one entry of the config's boards list; it can\n"
+           "be left out when the config lists only one board. --duration S replaces duration_s\n"
+           "of the config (seconds, > 0) for this run. bridge shows the V4718 front-panel\n"
+           "outputs; with --io-level it switches all bridge I/Os to NIM or TTL; with --level it\n"
+           "sets OUT N to follow software and switches it high or low.\n";
 }
 
 bool is_flag(const std::string& s, const char* name) {
@@ -200,13 +202,22 @@ int main(int argc, char** argv) {
                            bridge_level);
             return 0;
         }
+        if (run) {
+            std::vector<Config> boards;
+            if (board_name.empty()) {
+                boards = run_config.boards;
+            } else {
+                boards.push_back(select_board(run_config, board_name));
+            }
+            for (Config& board : boards) {
+                board = with_duration_option(board, duration_s);
+            }
+            command_run(boards, config, max_events_set ? max_events : 0);
+            return 0;
+        }
         const Config cfg = with_duration_option(select_board(run_config, board_name), duration_s);
         if (info) {
             command_info(cfg);
-            return 0;
-        }
-        if (run) {
-            command_run(cfg, config, max_events_set ? max_events : 0);
             return 0;
         }
         if (reg) {

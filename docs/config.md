@@ -18,13 +18,13 @@ Order of the top-level keys in the files: run description, channel map, output a
 
 ## Order of a run
 
-What the program does with the keys, in this order, so the descriptions below can refer to it:
+What the program does with the keys, in this order, so the descriptions below can refer to it. With several boards, steps 1 to 4 are done for every board (the firmware of all boards must be the same), and step 5 starts and stops them together:
 
 1. Open the board (connection, `boards[].vme_base_address`), check that it reports `boards[].serial` and is not protected, and check its status (clock source as `boards[].clock_source`, channels not in over-temperature shutdown, PLL locked; register 0x8104) and its failure register (no PLL lock loss, temperature failure or ADC power down; register 0x8178). Nothing is written before these checks pass.
 2. Reset the board, then program record length, pre-trigger, buffers, I/O level, enabled channels, polarity, dynamic range and the nominal DC offset of each enabled channel.
 3. Baseline step (`baseline`): ADC calibration, then the DC offset is adjusted until each channel sits at its `target_percent`. Uses software triggers; nothing is written to disk.
 4. Arm the trigger (`trigger`, `boards[].coincidence`), then `trigger_requests`, `analog_monitor`, `accept_overlapping_triggers`, `register_writes`, in this order. Every register written here is read back; the values go to stderr and `metadata.json`.
-5. Check the status once more (now also "board ready"), record temperatures, then start the acquisition (by software, or through S-IN when `start_signal` is set) and write files until a stop condition (`duration_s` or `--duration`, `--max-events`, Ctrl-C). The status (0x8104 and 0x8178) is checked once per second; a problem (over-temperature, shutdown, ADCs powered down, clock or PLL) stops the run with `stop_reason` `board_status` ([data_format.md](data_format.md)).
+5. Check the status once more (now also "board ready"), record temperatures, then start the acquisition (by software for one board, or through S-IN when `start_signal` is set: all boards armed, then one bridge output high) and write files until a stop condition (`duration_s` or `--duration`, `--max-events`, Ctrl-C). The boards are read in turn; their events are joined (overlapping triggers) and written in time order (ICX3, [data_format.md](data_format.md)). With an external trigger and several boards, the triggers of the boards are compared and a trigger missing on some board is reported as a warning. The status (0x8104 and 0x8178) is checked once per second; a problem (over-temperature, shutdown, ADCs powered down, clock or PLL) stops the run with `stop_reason` `board_status` ([data_format.md](data_format.md)).
 
 ## Shared keys
 
@@ -53,7 +53,7 @@ These keys describe the run for the analysis. They do not change anything on the
 | `chunk_duration_s` | number | `> 0` | Time span of one waveform file `wf_XXXXX.bin` (one chunk). A new file is started with the first event whose waveform starts this long or longer after the first waveform of the current file, so files close at event boundaries and never split a waveform. The processing (strax) combines chunks when it saves data, so this mainly sets how soon a chunk is complete for online processing; 5 s is a good start. |
 | `chunk_max_mb` | number | `>= 1` | Upper limit for one waveform file in MB (10^6 bytes). A file that would grow beyond it is closed early, at the next event, even if `chunk_duration_s` has not passed. It protects against huge files at high rates (all channels at a high trigger rate can write hundreds of MB per second). 500 is a good start. |
 
-`run --max-events N` (`N >= 1`), SIGINT, and SIGTERM also stop a run. They are not JSON keys. `--duration S` (`run` and `scope`, seconds `> 0`, e.g. `10` or `2.5`) replaces `duration_s` for that run, so the same config can be used for runs of different length. The copy `config.json` in the run directory still shows the file's `duration_s`; the limits actually used are in the metadata, `stop_conditions` ([data_format.md](data_format.md)). `scope` ignores `--max-events`.
+`run --max-events N` (`N >= 1`, the run stops once one board has read N events; the boards are then read empty, so the run holds a few more), SIGINT, and SIGTERM also stop a run. They are not JSON keys. `--duration S` (`run` and `scope`, seconds `> 0`, e.g. `10` or `2.5`) replaces `duration_s` for that run, so the same config can be used for runs of different length. The copy `config.json` in the run directory still shows the file's `duration_s`; the limits actually used are in the metadata, `stop_conditions` ([data_format.md](data_format.md)). `scope` ignores `--max-events`.
 
 ### Record and buffer
 
