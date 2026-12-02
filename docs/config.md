@@ -10,7 +10,7 @@ Rule for developers (CLAUDE.md): a new or changed key is documented here in the 
 
 One file describes a run on one or several boards: shared settings at the top level, and a `boards` list with what differs per board. Every board lists all 16 channels. The loader merges the shared settings into every board entry and checks each board as a whole; an error names the board (`board B2: ...`).
 
-Complete example: `config/four_boards.json`. The other files in `config/`: `overlap_on.json` / `overlap_off.json` (B1, the overlap bench test), and `default.json`, `mon_test.json`, `PMT1.json`, `PMT_ext.json` (the board on its own optical port, serial 30176, named B5; refused while 30176 is protected).
+Complete example: `config/four_boards.json`. The other files in `config/`: `overlap_on.json` / `overlap_off.json` (B1, the overlap bench test), `bench_2_boards.json` / `bench_4_boards.json` / `bench_5_boards.json` (B1-B2, B1-B4, B1-B5 through the V4718 with S-IN start, ch0 each), and `default.json`, `mon_test.json`, `PMT1.json`, `PMT_ext.json` (old configs for serial 30176 on its own optical port; they still list it in `protected_serials` and are refused). Serial 30176 is B5 since 2026-12-02 (handed over by the other team).
 
 Order of the top-level keys in the files: run description, channel map, output and stop, record and buffer, connection, baseline, trigger, then `boards`. The order has no meaning for the program.
 

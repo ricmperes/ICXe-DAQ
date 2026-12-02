@@ -37,9 +37,7 @@
   "trigger_requests": null,
   "analog_monitor": null,
   "register_writes": [],
-  "protected_serials": [
-    30176
-  ],
+  "protected_serials": [],
   "boards": [
     {
       "name": "B1",

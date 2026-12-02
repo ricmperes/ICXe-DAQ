@@ -43,9 +43,7 @@
     "level_volts": null
   },
   "register_writes": [],
-  "protected_serials": [
-    30176
-  ],
+  "protected_serials": [],
   "boards": [
     {
       "name": "B1",
