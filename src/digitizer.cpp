@@ -42,6 +42,11 @@ constexpr int64_t kBoardLatencyMarginNs = 1000000;
 constexpr int64_t kTriggerMatchToleranceNs = 100;
 constexpr std::size_t kTriggerMismatchesPrinted = 20;
 constexpr std::size_t kTriggerMismatchesStored = 100;
+// Start offsets between boards: decided from the first common triggers, or when the events
+// held back for it reach the time or memory limit.
+constexpr std::size_t kStartOffsetTriggers = 10;
+constexpr double kStartOffsetTimeoutS = 10.0;
+constexpr uint64_t kStartOffsetMaxHeldBytes = 256000000;
 
 volatile std::sig_atomic_t g_stop_signal = 0;
 
@@ -2034,7 +2039,8 @@ public:
           started_(utc_now_stamp()),
           writer_(run_.path),
           merger_(board_count_),
-          matcher_(board_count_, kTriggerMatchToleranceNs) {
+          alignment_(board_count_, merger_),
+          matcher_(board_count_, kTriggerMatchToleranceNs, kStartOffsetTriggers) {
         fs::copy_file(config_path, run_.path / "config.json",
                       fs::copy_options::overwrite_existing);
         strax_info_ = strax_run_info(boards_, run_, started_.unix_ns);
@@ -2058,10 +2064,10 @@ private:
     // Passes a board's events to the merger and the trigger check.
     auto event_handler(int board_index) {
         return [this, board_index](const BoardEvent& event, int64_t trigger_ns) {
-            merger_.add_event(board_index, event);
             if (is_trigger_checked_) {
                 matcher_.add(board_index, event.event_counter, trigger_ns);
             }
+            alignment_.add_event(board_index, event);
         };
     }
 
@@ -2093,6 +2099,9 @@ private:
              running_seen_after_ns_ ? json(*running_seen_after_ns_) : json(nullptr)}};
         meta_["acquisition_start_utc"] = utc_text_from_ns(acq_start_ns_);
         meta_["acquisition_start_unix_time_ns"] = acq_start_ns_;
+        if (!is_trigger_checked_) {
+            decide_start_offsets(false);
+        }
     }
 
     // All boards are armed in S-IN controlled mode, then one V4718 output goes high and
@@ -2240,16 +2249,17 @@ private:
             has_read_events = has_read_events || block.events > 0;
             if (block.has_emptied_memory) {
                 const int64_t trigger_limit_ns = board.unread_trigger_limit_ns(block.read_start_ns);
-                merger_.mark_read_until(index, trigger_limit_ns - board.pre_trigger_ns());
+                alignment_.mark_read_until(index, trigger_limit_ns - board.pre_trigger_ns());
                 if (is_trigger_checked_) {
                     matcher_.mark_read_until(index, trigger_limit_ns);
                 }
             }
         }
-        write_waveforms(merger_.take_ready());
         if (is_trigger_checked_) {
             report_mismatches(matcher_.take_decided());
         }
+        decide_start_offsets(false);
+        write_waveforms(merger_.take_ready());
         return has_read_events;
     }
 
@@ -2258,6 +2268,60 @@ private:
             const bool begins_new_file = cutter_->add(waveform);
             writer_.write(waveform, begins_new_file);
         }
+    }
+
+    // Decides the start offset of every board once enough common triggers are matched (or
+    // a limit is reached, or the run ends) and passes the held events on, corrected.
+    void decide_start_offsets(bool is_final) {
+        if (alignment_.is_decided()) {
+            return;
+        }
+        std::string decided_by;
+        if (!is_trigger_checked_) {
+            decided_by = "no common trigger (needs an external trigger and several boards)";
+        } else if (matcher_.triggers_matched() >= kStartOffsetTriggers) {
+            decided_by = "first common triggers";
+        } else if (alignment_.held_bytes() >= kStartOffsetMaxHeldBytes) {
+            decided_by = "memory limit";
+        } else if (elapsed_s(mono_now(), run_clock_start_) >= kStartOffsetTimeoutS) {
+            decided_by = "time limit";
+        } else if (is_final) {
+            decided_by = "end of run";
+        } else {
+            return;
+        }
+        const std::size_t triggers_used = matcher_.first_offsets().front().size();
+        const bool is_measured = triggers_used > 0u;
+        const std::vector<int64_t> offsets =
+            is_measured ? most_common_offsets(matcher_.first_offsets())
+                        : std::vector<int64_t>(boards_.size(), 0);
+        alignment_.decide(offsets);
+        json offsets_json = json::object();
+        std::string offsets_text;
+        for (std::size_t index = 0; index < boards_.size(); ++index) {
+            offsets_json[boards_[index]->name()] = offsets[index];
+            offsets_text += (offsets_text.empty() ? "" : ", ") + boards_[index]->name() + " " +
+                            std::to_string(offsets[index]) + " ns";
+        }
+        start_offsets_ = {
+            {"is_measured", is_measured},
+            {"triggers_used", triggers_used},
+            {"decided_by", decided_by},
+            {"offset_ns", offsets_json},
+            {"note",
+             "Boards started by S-IN can start one clock step (16 ns) apart. offset_ns is the "
+             "most common trigger time difference to the first board over the first common "
+             "triggers; it was subtracted from the time of every waveform of that board. "
+             "trigger_time_ticks in the ICX3 headers stay uncorrected."}};
+        if (is_measured) {
+            std::fprintf(stderr, "start offsets to %s from %zu common triggers: %s\n",
+                         boards_.front()->name().c_str(), triggers_used, offsets_text.c_str());
+        } else if (is_trigger_checked_) {
+            std::fprintf(stderr, "warning: start offsets not measured (no trigger seen by every "
+                                 "board, %s); board times are not corrected\n",
+                         decided_by.c_str());
+        }
+        std::fflush(stderr);
     }
 
     bool has_reached_max_events() const {
@@ -2325,10 +2389,11 @@ private:
             for (int index = 0; index < board_count_; ++index) {
                 boards_[static_cast<std::size_t>(index)]->drain(event_handler(index));
             }
-            write_waveforms(merger_.take_all());
             if (is_trigger_checked_) {
                 report_mismatches(matcher_.take_all());
             }
+            decide_start_offsets(true);
+            write_waveforms(merger_.take_all());
             const int64_t chunk_end_ns = cutter_->close(stop_ns);
             writer_.close_file();
             for (const std::unique_ptr<Session>& board : boards_) {
@@ -2358,6 +2423,7 @@ private:
     void end_after_error() {
         try {
             release_start_signal();
+            decide_start_offsets(true);
             write_waveforms(merger_.take_all());
             writer_.close_file();
         } catch (const std::exception& err) {
@@ -2460,6 +2526,7 @@ private:
                             {"events_joined", merger_.events_joined()},
                             {"waveforms_held", merger_.waveforms_held()}};
         meta_["trigger_check"] = trigger_check_json();
+        meta_["start_offsets"] = start_offsets_;
     }
 
     json initial_metadata() const {
@@ -2482,8 +2549,9 @@ private:
         meta["time_note"] =
             "time in each ICX3 header is the Unix time of the first sample in ns: "
             "acquisition_start_unix_time_ns + trigger_time_ticks * 8 + post-trigger - "
-            "samples * 2. All boards of a run share acquisition_start_unix_time_ns (PC-clock "
-            "accuracy, about a millisecond; between boards the time tags agree to a few ns).";
+            "samples * 2 - start_offsets.offset_ns of the board. All boards of a run share "
+            "acquisition_start_unix_time_ns (PC-clock accuracy, about a millisecond); after the "
+            "start offset correction their times agree to well below 1 ns.";
         meta["event_counter_note"] =
             "event_counter is the digitizer header counter. Baseline software triggers can "
             "advance it before the run.";
@@ -2509,6 +2577,7 @@ private:
         meta["chunks"] = json::array();
         meta["summary"] = nullptr;
         meta["trigger_check"] = trigger_check_json();
+        meta["start_offsets"] = nullptr;
         meta["boards"] = boards_json();
         meta["channels"] = channels_json();
         return meta;
@@ -2523,6 +2592,7 @@ private:
     UtcStamp started_;
     Icx3ChunkWriter writer_;
     WaveformMerger merger_;
+    StartAlignment alignment_;
     TriggerMatcher matcher_;
     std::optional<ChunkCutter> cutter_;
     json meta_;
@@ -2533,6 +2603,7 @@ private:
     std::optional<int64_t> running_seen_after_ns_;
     timespec run_clock_start_{};
     json stored_mismatches_ = json::array();
+    json start_offsets_ = nullptr;
     std::size_t mismatches_printed_ = 0;
 };
 

@@ -72,12 +72,16 @@ Each board counts its trigger time tag in 8 ns ticks from its acquisition start;
 ```text
 trigger_unix_ns = acquisition_start_unix_time_ns + trigger_time_ticks * 8
 waveform_end    = trigger_unix_ns + post_trigger_samples_actual * 2
-time            = waveform_end - sample_count * 2      (first sample of the event)
+time            = waveform_end - sample_count * 2 - start_offset_ns(board)   (first sample)
 ```
 
 A full event starts `pre_trigger_samples_actual * 2` ns before its trigger. A shortened event (overlap) is cut at the front and starts where the previous event of the board ends (overlap bench test, [overlap_test.md](overlap_test.md)).
 
-All boards of a run share `acquisition_start_unix_time_ns`: with the S-IN start they start on the same edge and reset their time tags together, so times of different boards agree to a few ns (cable lengths, `trigger_check.trigger_offset_to_first_board_ns`). The absolute time is only as good as the PC clock (NTP, about a millisecond); the boards start a little after `acquisition_start_unix_time_ns` (at most `start_signal.running_seen_after_ns`), so absolute times can be early by that much.
+All boards of a run share `acquisition_start_unix_time_ns`, and the S-IN start resets their time tags together. The level from the bridge arrives at a random moment relative to the board clock, though, and the clock reaches the boards with small delays along the daisy chain; when the level lands between the clock edges of two boards, they start one 16 ns step apart, and the whole time axis of one board is shifted by 16 ns for that run (bench runs 2026-12-02: B2 +16 ns in one run of three).
+
+**Start offset correction.** With a common external trigger (every board sees the same TRG-IN pulses, e.g. the AFG or the summed MON/Σ 2-fold trigger), the DAQ measures this shift: for each board, the most common trigger time difference to the first board over the first 10 common triggers (`start_offsets`). It subtracts that offset from the `time` of every waveform of the board before writing; the waveforms are held back until it is known. `trigger_time_ticks` stays the board's own counter. After the correction the same pulse has the same time on every board to well below 1 ns (bench: 0.04 ns spread). Separately, about 3 % of triggers are latched one step later on one board; that shifts only that event's window, and the pulse time stays right, so it is not corrected.
+
+Without a common trigger (one board, or channels that trigger on their own threshold) the offset cannot be measured and stays uncorrected: times of different boards can then differ by 16 ns in a run. For self-triggered channels this is accepted (decided 2026-12-02). The absolute time is only as good as the PC clock (NTP, about a millisecond); the boards start a little after `acquisition_start_unix_time_ns` (at most `start_signal.running_seen_after_ns`), so absolute times can be early by that much.
 
 ## Readout and joining (how the order is guaranteed)
 
@@ -85,6 +89,7 @@ The program reads the boards in turn, one block transfer each (up to `max_events
 
 * A block with fewer events than `max_events_blt` emptied the board memory when the read started (PC time `P`). An event is stored only after its post-trigger window, so a trigger the board can still deliver lies after `P - post-trigger - 1 ms - offset`. `offset` bounds how far the board's time axis lags the PC clock: it starts at the measured start delay, is tightened by every event (an event is read after its trigger) and widened by 100 ppm clock drift.
 * A waveform is written when its start is before that limit for every board (minus the pre-trigger window), and an open chain of overlapping events is closed when the limit has passed its end.
+* Until the start offsets are known (first 10 common triggers, see Time of a waveform), the events are held back, then passed on corrected.
 * At the stop every board is read empty, then everything left is written.
 
 ## metadata.json
@@ -107,6 +112,7 @@ Run-level fields:
 | `channels` | list | Every channel of every board, enabled or not (see below). |
 | `summary` | object | `waveforms_written`, `events_read` per board name, `events_joined` (events appended to an open waveform), `waveforms_held` (still in the merger; 0 at the end). |
 | `trigger_check` | object | Comparison of the boards' triggers (see below). |
+| `start_offsets` | object | `is_measured`, `triggers_used`, `decided_by` (`first common triggers`, `time limit` (10 s), `memory limit` (256 MB held), `end of run`, or `no common trigger ...`), `offset_ns` per board name (subtracted from that board's `time`). `null` until decided. |
 
 `boards[]` (settings and readbacks of one board):
 
@@ -134,7 +140,7 @@ Run-level fields:
 | `triggers_matched` | Triggers recorded by every board. |
 | `triggers_mismatched` | Triggers that some boards did not record. Each one is also printed as a warning with its UTC time and the event counters (the first 20). |
 | `triggers_missing` | Per board: how many of the mismatched triggers it does not have. |
-| `trigger_offset_to_first_board_ns` | Per board: `count`, `minimum`, `maximum`, `mean` of its trigger time minus that of the first board, over the matched triggers. Expected: a few ns. |
+| `trigger_offset_to_first_board_ns` | Per board: `count`, `minimum`, `maximum`, `mean` of its trigger time minus that of the first board, over the matched triggers, from the uncorrected time tags. Expected: the start offset of the board (0 or 16 ns), plus 16 ns for the few late-latched triggers. |
 | `mismatches` | The first 100 mismatches: `trigger_utc`, `trigger_unix_time_ns`, `missing_on` (board names), `event_counters` (per board, `null` when missing). |
 
 A missed trigger usually means a full board memory (a busy board refuses triggers; step 3 adds the busy veto).

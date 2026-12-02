@@ -1,5 +1,7 @@
 #pragma once
 
+#include "merge.hpp"
+
 #include <cstdint>
 #include <deque>
 #include <optional>
@@ -62,7 +64,9 @@ struct TriggerOffsetSummary {
 // still deliver an event for it.
 class TriggerMatcher {
 public:
-    TriggerMatcher(int board_count, int64_t tolerance_ns);
+    // offsets_kept: how many of the first matched triggers keep their per-board offsets
+    // (first_offsets), for the start offset of each board.
+    TriggerMatcher(int board_count, int64_t tolerance_ns, std::size_t offsets_kept);
 
     // Events of one board in readout order (trigger times not decreasing).
     void add(int board_index, uint32_t event_counter, int64_t trigger_ns);
@@ -82,6 +86,8 @@ public:
     const std::vector<TriggerOffsetSummary>& offsets_to_first_board() const {
         return offsets_;
     }
+    // Per board: trigger time minus that of board 0 for the first matched triggers.
+    const std::vector<std::vector<int64_t>>& first_offsets() const { return first_offsets_; }
 
 private:
     struct BoardTrigger {
@@ -102,4 +108,40 @@ private:
     uint64_t triggers_mismatched_ = 0;
     std::vector<uint64_t> triggers_missing_;
     std::vector<TriggerOffsetSummary> offsets_;
+    std::size_t offsets_kept_;
+    std::vector<std::vector<int64_t>> first_offsets_;
+};
+
+// Start offset of each board to board 0 from the first matched triggers: the most common
+// trigger time difference (ties: the smaller one). A board started one clock step before
+// board 0 shows +16 ns on (almost) every trigger; a single trigger latched one step later
+// on one board does not change the most common value. 0 for a board without values.
+std::vector<int64_t> most_common_offsets(const std::vector<std::vector<int64_t>>& offsets);
+
+// Boards started together by S-IN can still start one clock step apart (the start level
+// reaches them between their clock edges), so a board's whole time axis can be shifted by
+// a multiple of 16 ns for one run. StartAlignment holds the events of all boards until the
+// start offsets are known, then passes them to the merger with start_ns - offset, and
+// passes later events and read-until marks through with the same correction.
+class StartAlignment {
+public:
+    StartAlignment(int board_count, WaveformMerger& merger);
+
+    void add_event(int board_index, BoardEvent event);
+    // Read-until mark on the board's own (uncorrected) time axis.
+    void mark_read_until(int board_index, int64_t start_ns);
+    // Sets the offsets (one per board) and passes on everything held, in readout order.
+    void decide(const std::vector<int64_t>& offsets_ns);
+
+    bool is_decided() const { return offsets_ns_.has_value(); }
+    const std::vector<int64_t>& offsets_ns() const;
+    // Sample bytes of the events still held.
+    uint64_t held_bytes() const { return held_bytes_; }
+
+private:
+    WaveformMerger& merger_;
+    std::vector<std::vector<BoardEvent>> held_events_;
+    std::vector<std::optional<int64_t>> held_marks_;
+    std::optional<std::vector<int64_t>> offsets_ns_;
+    uint64_t held_bytes_ = 0;
 };

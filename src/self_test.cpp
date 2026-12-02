@@ -1634,7 +1634,7 @@ void test_board_clock_offset_bound() {
 
 void test_trigger_matcher() {
     {
-        TriggerMatcher matcher(3, 100);
+        TriggerMatcher matcher(3, 100, 10);
         for (const int64_t time : {1000, 2000, 3000}) {
             matcher.add(0, static_cast<uint32_t>(time / 1000 - 1), time);
             matcher.add(1, static_cast<uint32_t>(time / 1000 - 1), time + 8);
@@ -1655,9 +1655,11 @@ void test_trigger_matcher() {
         const TriggerOffsetSummary& second = matcher.offsets_to_first_board()[1];
         CHECK(second.count == 2u && second.minimum_ns == 8 && second.maximum_ns == 8);
         CHECK(matcher.offsets_to_first_board()[2].maximum_ns == 0);
+        CHECK(matcher.first_offsets()[1] == std::vector<int64_t>({8, 8}));
+        CHECK(matcher.first_offsets()[0] == std::vector<int64_t>({0, 0}));
     }
     {
-        TriggerMatcher matcher(2, 100);
+        TriggerMatcher matcher(2, 100, 10);
         matcher.add(0, 7, 1000);
         CHECK(matcher.take_decided().empty());
         matcher.mark_read_until(1, 900);
@@ -1671,7 +1673,7 @@ void test_trigger_matcher() {
         CHECK(matcher.triggers_missing() == std::vector<uint64_t>({1, 1}));
         CHECK(throws_with([&] { matcher.add(1, 9, 4000); }, "before the previous event"));
     }
-    CHECK(throws_with([] { TriggerMatcher(0, 100); }, "at least one board"));
+    CHECK(throws_with([] { TriggerMatcher(0, 100, 10); }, "at least one board"));
 
     // Random runs: boards miss triggers at random and are read in random order. Every
     // trigger missed by some boards must be reported once, at its time, with the right
@@ -1715,7 +1717,7 @@ void test_trigger_matcher() {
             }
             has_trigger.push_back(seen);
         }
-        TriggerMatcher matcher(board_count, 100);
+        TriggerMatcher matcher(board_count, 100, 10);
         std::vector<TriggerMismatch> reported;
         std::vector<std::size_t> next_event(static_cast<std::size_t>(board_count), 0);
         std::vector<int64_t> read_until(static_cast<std::size_t>(board_count), 0);
@@ -1776,6 +1778,150 @@ void test_trigger_matcher() {
         }
     }
     CHECK(failures == 0);
+}
+
+void test_start_alignment() {
+    CHECK(most_common_offsets({{0, 0, 0}, {16, 16, 32}, {}, {0, 16}}) ==
+          std::vector<int64_t>({0, 16, 0, 0}));
+    {
+        TriggerMatcher matcher(2, 100, 2);
+        for (int index = 0; index < 4; ++index) {
+            matcher.add(0, static_cast<uint32_t>(index), 1000 * (index + 1));
+            matcher.add(1, static_cast<uint32_t>(index), 1000 * (index + 1) + 16);
+        }
+        matcher.take_all();
+        CHECK(matcher.first_offsets()[1].size() == 2u);
+    }
+    const auto make_event = [](uint32_t counter, int64_t start_ns) {
+        BoardEvent event;
+        event.event_counter = counter;
+        event.start_ns = start_ns;
+        ChannelSamples channel;
+        channel.samples.assign(10, 0);
+        event.channels.push_back(channel);
+        return event;
+    };
+    {
+        WaveformMerger merger(2);
+        StartAlignment alignment(2, merger);
+        CHECK(throws_with([&] { alignment.offsets_ns(); }, "not decided"));
+        alignment.add_event(0, make_event(0, 1000));
+        alignment.add_event(1, make_event(0, 1016));
+        alignment.mark_read_until(0, 5000);
+        alignment.mark_read_until(1, 5016);
+        CHECK(merger.events_added() == 0u && alignment.held_bytes() == 40u);
+        CHECK(throws_with([&] { alignment.decide({0}); }, "one start offset per board"));
+        alignment.decide({0, 16});
+        CHECK(merger.events_added() == 2u && alignment.held_bytes() == 0u);
+        alignment.add_event(1, make_event(1, 6016));
+        const std::vector<ChannelWaveform> ready = merger.take_ready();
+        CHECK(ready.size() == 2u && ready[0].time_ns == 1000 && ready[1].time_ns == 1000);
+        const std::vector<ChannelWaveform> rest = merger.take_all();
+        CHECK(rest.size() == 1u && rest[0].time_ns == 6000);
+        CHECK(throws_with([&] { alignment.decide({0, 0}); }, "already decided"));
+    }
+    // Read-until marks are corrected too: board 1 (offset +16) read until 1010 on its own
+    // axis is read until 994 on board 0's axis, so board 0's waveform at 1000 must wait for
+    // board 1's next event at raw 1012 (corrected 996).
+    {
+        WaveformMerger merger(2);
+        StartAlignment alignment(2, merger);
+        alignment.decide({0, 16});
+        alignment.add_event(0, make_event(0, 1000));
+        alignment.mark_read_until(0, 5000);
+        alignment.mark_read_until(1, 1010);
+        CHECK(merger.take_ready().empty());
+        alignment.add_event(1, make_event(0, 1012));
+        alignment.mark_read_until(1, 5016);
+        const std::vector<ChannelWaveform> ready = merger.take_ready();
+        CHECK(ready.size() == 2u && ready[0].time_ns == 996 && ready[0].board_index == 1u);
+    }
+
+    // Random runs: boards start up to two 16 ns steps apart, 3 % of triggers are latched one
+    // step later on a board. After the first 10 common triggers decide the offsets, every
+    // waveform must sit on board 0's time axis: its trigger (start + pre-trigger) equals the
+    // true trigger plus board 0's offset, or one step more for a late-latched trigger.
+    std::mt19937 generator(20261205u);
+    std::uniform_int_distribution<int> any_board_count(2, 4);
+    std::uniform_int_distribution<int> any_step(0, 2);
+    std::bernoulli_distribution is_latched_late(0.03);
+    std::uniform_int_distribution<int64_t> any_spacing(10000, 2000000);
+    std::uniform_int_distribution<int64_t> any_read_step(0, 3000000);
+    constexpr int64_t kPreNs = 1500;
+    int misplaced = 0;
+    int incomplete = 0;
+    for (int trial = 0; trial < 200; ++trial) {
+        const int board_count = any_board_count(generator);
+        std::vector<int64_t> board_offsets;
+        for (int board = 0; board < board_count; ++board) {
+            board_offsets.push_back(16 * any_step(generator));
+        }
+        std::vector<int64_t> true_triggers;
+        std::vector<std::vector<int64_t>> board_triggers(static_cast<std::size_t>(board_count));
+        int64_t time = 1000000;
+        for (int index = 0; index < 200; ++index) {
+            time += any_spacing(generator);
+            true_triggers.push_back(time);
+            for (int board = 0; board < board_count; ++board) {
+                board_triggers[static_cast<std::size_t>(board)].push_back(
+                    time + board_offsets[static_cast<std::size_t>(board)] +
+                    (is_latched_late(generator) ? 16 : 0));
+            }
+        }
+        WaveformMerger merger(board_count);
+        StartAlignment alignment(board_count, merger);
+        TriggerMatcher matcher(board_count, 100, 10);
+        std::vector<ChannelWaveform> released;
+        std::vector<std::size_t> next_event(static_cast<std::size_t>(board_count), 0);
+        std::vector<int64_t> read_until(static_cast<std::size_t>(board_count), 0);
+        std::uniform_int_distribution<int> any_board(0, board_count - 1);
+        const auto feed = [&](std::size_t board) {
+            const auto& triggers = board_triggers[board];
+            while (next_event[board] < triggers.size() &&
+                   triggers[next_event[board]] < read_until[board]) {
+                const auto counter = static_cast<uint32_t>(next_event[board]);
+                const int64_t trigger = triggers[next_event[board]];
+                matcher.add(static_cast<int>(board), counter, trigger);
+                alignment.add_event(static_cast<int>(board), make_event(counter, trigger - kPreNs));
+                ++next_event[board];
+            }
+            matcher.mark_read_until(static_cast<int>(board), read_until[board]);
+            alignment.mark_read_until(static_cast<int>(board), read_until[board] - kPreNs);
+        };
+        while (*std::min_element(read_until.begin(), read_until.end()) < time + 100000) {
+            const auto board = static_cast<std::size_t>(any_board(generator));
+            read_until[board] += any_read_step(generator);
+            feed(board);
+            matcher.take_decided();
+            if (!alignment.is_decided() && matcher.triggers_matched() >= 10u) {
+                alignment.decide(most_common_offsets(matcher.first_offsets()));
+            }
+            for (ChannelWaveform& waveform : merger.take_ready()) {
+                released.push_back(std::move(waveform));
+            }
+        }
+        for (ChannelWaveform& waveform : merger.take_all()) {
+            released.push_back(std::move(waveform));
+        }
+        if (released.size() != 200u * static_cast<std::size_t>(board_count)) {
+            ++incomplete;
+        }
+        for (std::size_t index = 1; index < released.size(); ++index) {
+            if (released[index].time_ns < released[index - 1].time_ns) {
+                ++misplaced;
+            }
+        }
+        for (const ChannelWaveform& waveform : released) {
+            const int64_t shift =
+                waveform.time_ns + kPreNs - true_triggers[waveform.event_counter] -
+                board_offsets[0];
+            if (shift != 0 && shift != 16) {
+                ++misplaced;
+            }
+        }
+    }
+    CHECK(misplaced == 0);
+    CHECK(incomplete == 0);
 }
 
 // The readout rule of a multi-board run without hardware: boards share the triggers (some
@@ -1949,6 +2095,7 @@ int run_self_test(const std::string& config_path) {
         test_board_clock_offset_bound();
         test_trigger_matcher();
         test_multiboard_readout_order();
+        test_start_alignment();
         test_common_sample_count();
         test_sample_count_summary();
         test_board_status();
