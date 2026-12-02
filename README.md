@@ -142,7 +142,23 @@ daq_benchmark_tests/<run_id>/
   wf_00001.bin
 ```
 
-`config.json` is a copy of the JSON that was loaded. `metadata.json` describes the run, every board (firmware, window, trigger setup, health) and every channel (global channel number, detector, DC offset, baseline), the chunks (time span of each `wf_*.bin`) and the trigger comparison between boards. `wf_*.bin` holds ICX3 records: one record per channel waveform, a 40-byte header (board, global channel, Unix time of the first sample in ns, sample count, number of joined events) and the `int16` samples, sorted by time over all boards. Overlapping events of a board are joined into one waveform. The layout, the time rules, the chunk rules and a numpy reader are in [docs/data_format.md](docs/data_format.md). The run also writes the strax run metadata `run_metadata/<run_id>-metadata.json` next to the run folders.
+`config.json` is a copy of the JSON that was loaded. `metadata.json` describes the run, every board (firmware, window, trigger setup, health) and every channel (global channel number, detector, DC offset, baseline), the chunks (time span of each `wf_*.bin`) and the trigger comparison between boards. `wf_*.bin` holds ICX3 records: one record per channel waveform, a 40-byte header (board, global channel, Unix time of the first sample in ns, sample count, number of joined events) and the `int16` samples, sorted by time over all boards. Overlapping events of a board are joined into one waveform. The layout, the time rules, the chunk rules are in [docs/data_format.md](docs/data_format.md). The run also writes the strax run metadata `run_metadata/<run_id>-metadata.json` next to the run folders.
+
+### Read the data in Python
+
+`python/` holds the package `icxe_daq` (numpy only, Python 3.9 or later):
+
+```python
+from icxe_daq import load_metadata, read_run, run_directory
+
+run_dir = run_directory("daq_benchmark_tests", 14)
+metadata = load_metadata(run_dir)
+waveforms = read_run(run_dir)
+waveforms.headers["time"], waveforms.headers["global_channel"]
+waveforms.waveform(0)
+```
+
+Install it with `pip install -e python` or put `python/` on the path. Tests: `cd python && python -m pytest` (needs pytest and hypothesis). Details in [docs/data_format.md](docs/data_format.md), "Read the data in Python".
 
 ## Scope frames
 

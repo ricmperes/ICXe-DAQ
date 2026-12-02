@@ -10,3 +10,6 @@ caen_documents
 caen_lib
 daq_benchmark_tests
 PLAN.md
+*.egg-info/
+.pytest_cache/
+.hypothesis/

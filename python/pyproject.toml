@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "icxe_daq"
+version = "0.1.0"
+description = "Reader for the ICX3 waveform files and run metadata written by icxe-daq"
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.23"]
+
+[project.optional-dependencies]
+dev = ["black>=24.0", "flake8>=7.0", "hypothesis>=6.0", "pytest>=7.4"]
+
+[tool.setuptools.packages.find]
+include = ["icxe_daq*"]
+
+[tool.black]
+line-length = 100
+target-version = ["py39"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"

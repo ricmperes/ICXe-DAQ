@@ -207,42 +207,31 @@ How the edges are chosen:
 
 The open chunk has `end_unix_time_ns` `null` while the run is going. A run without waveforms has an empty `chunks` list.
 
-## Read a file in Python
+## Read the data in Python
 
-The header holds its own size and the sample count, so a reader walks the file record by record:
+The package `icxe_daq` in `python/` reads runs and chunks (numpy only, Python 3.9 or later; tests in `python/tests`, among them a file written by the C++ encoder):
 
 ```python
-import numpy as np
+from icxe_daq import chunk_paths, load_metadata, read_chunk, read_run, run_directory
 
-HEADER = np.dtype(
-    [
-        ("magic", "S4"),
-        ("header_bytes", "<u2"),
-        ("board_index", "<u2"),
-        ("global_channel", "<i2"),
-        ("board_channel", "<u2"),
-        ("event_counter", "<u4"),
-        ("time", "<i8"),
-        ("trigger_time_ticks", "<u8"),
-        ("n_samples", "<u4"),
-        ("n_events", "<u4"),
-    ]
-)
-
-
-def read_icx3(path):
-    data = np.fromfile(path, dtype=np.uint8)
-    headers, waveforms = [], []
-    offset = 0
-    while offset < data.size:
-        header = data[offset : offset + HEADER.itemsize].view(HEADER)[0]
-        assert header["magic"] == b"ICX3"
-        first_sample = offset + int(header["header_bytes"])
-        n_samples = int(header["n_samples"])
-        waveforms.append(data[first_sample : first_sample + 2 * n_samples].view("<i2"))
-        headers.append(header)
-        offset = first_sample + 2 * n_samples
-    return np.array(headers, dtype=HEADER), waveforms
+run_dir = run_directory("daq_benchmark_tests", 14)   # daq_benchmark_tests/000014
+metadata = load_metadata(run_dir)                    # metadata.json as a dict
+waveforms = read_run(run_dir)                        # all finished chunks, in order
+first_chunk = read_chunk(chunk_paths(run_dir)[0])    # one wf_NNNNN.bin
 ```
 
-`headers` is a structured array (one row per waveform), `waveforms` a list of `int16` arrays of different lengths. Checked on ICX3 files written by the self-test. The reader for the analysis package (with numba and the mapping to strax `raw_records`) is step 2c.4 part e.
+A `Waveforms` object holds:
+
+* `headers`: structured array, one row per waveform in file order, fields `time`, `endtime` (`time + 2 ns * n_samples`), `global_channel`, `board_index`, `board_channel`, `event_counter`, `trigger_time_ticks`, `n_samples`, `n_events`, and `sample_start` (index of the first sample in `samples`);
+* `samples`: the `int16` samples of all waveforms one after the other;
+* `waveform(i)`: the samples of waveform `i` (a view into `samples`).
+
+Rules of the reader:
+
+* Only chunks with an end time in `metadata.json` are read, so a run can be read while the DAQ is still writing it (the open `.tmp` chunk is skipped).
+* Runs in another format than ICX3 (runs before 2026-12-02) are refused with a `ValueError`.
+* A wrong magic, a header size below 40 bytes, a truncated record, or a chunk whose waveform count differs from its `n_waveforms` raises a `ValueError` that names the file (and the byte offset of the bad record). A longer header (a later version that appends fields) is skipped by its stored size.
+
+Speed: decoding a 10 MB chunk takes about 10 ms; reading the file from disk usually takes longer. Checked against the bench runs 000006 to 000014 (2026-12-02).
+
+The conversion to strax `raw_records` (abstrax `DAQReader`) is a later step; it builds on this reader.

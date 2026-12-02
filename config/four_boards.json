@@ -1,7 +1,7 @@
 {
   "run_mode": "four_boards",
-  "tags": [],
-  "comments": [],
+  "tags": ["bench", "two_fold"],
+  "comments": ["2d: AFG -100 mV via linear fan-out to ch0 of B1-B4; MON/Sigma of B1-B4 summed in the 428, N96, fan-out to TRG-IN of B1-B4"],
   "channel_map": {
     "tpc": [0, 99],
     "external": [100, 199],
