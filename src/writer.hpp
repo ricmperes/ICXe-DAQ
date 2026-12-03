@@ -1,50 +1,34 @@
 #pragma once
 
 #include <cstdint>
-#include <filesystem>
+#include <optional>
 #include <string>
-#include <vector>
 
-struct WaveformEvent {
-    uint32_t event_counter = 0;
-    uint32_t trigger_time_tag = 0;
-    uint32_t channel_mask = 0;
-    uint32_t sample_count = 0;
-    // Enabled channels, ascending channel number, each sample_count int16 codes.
-    std::vector<int16_t> samples;
+// Samples per channel of one board event. channel_sizes[ch] is the sample
+// count of channel ch (0..15). Every channel in channel_mask must hold the same,
+// non-zero count. With overlapping triggers accepted (0x8000 bit 1) the count
+// can be smaller than the record length, so it is taken from the event.
+uint32_t common_sample_count(const uint32_t* channel_sizes, uint32_t channel_mask);
+
+// Sample counts seen in a run, for the metadata.
+class SampleCountSummary {
+public:
+    explicit SampleCountSummary(uint32_t record_length);
+
+    void add(uint32_t sample_count);
+
+    uint64_t events_shorter_than_record() const { return events_shorter_; }
+    uint64_t events_longer_than_record() const { return events_longer_; }
+    std::optional<uint32_t> minimum() const { return minimum_; }
+    std::optional<uint32_t> maximum() const { return maximum_; }
+
+private:
+    uint32_t record_length_;
+    uint64_t events_shorter_ = 0;
+    uint64_t events_longer_ = 0;
+    std::optional<uint32_t> minimum_;
+    std::optional<uint32_t> maximum_;
 };
-
-// 20-byte header (magic ICX1, counter, time tag, mask, sample count) then samples.
-std::string encode_waveform_event(const WaveformEvent& event);
-std::vector<WaveformEvent> read_waveform_file(const std::filesystem::path& path);
 
 // magic SCP1, uint32 n_samples, int16 samples. No run files.
 std::string encode_scope_frame(const int16_t* samples, uint32_t n_samples);
-
-class WaveformWriter {
-public:
-    WaveformWriter(std::filesystem::path run_dir, uint32_t waveforms_per_file);
-    ~WaveformWriter();
-
-    WaveformWriter(const WaveformWriter&) = delete;
-    WaveformWriter& operator=(const WaveformWriter&) = delete;
-
-    void write_event(const WaveformEvent& event);
-    void flush();
-
-    uint64_t events_written() const { return events_written_; }
-    int file_index() const { return events_written_ == 0 ? 0 : current_index_; }
-    const std::vector<std::string>& filenames() const { return filenames_; }
-
-private:
-    void open_next();
-
-    std::filesystem::path run_dir_;
-    uint32_t per_file_;
-    std::filesystem::path current_path_;
-    int current_index_ = -1;
-    uint32_t in_file_ = 0;
-    uint64_t events_written_ = 0;
-    std::vector<std::string> filenames_;
-    int fd_ = -1;
-};
